@@ -91,8 +91,9 @@ index b31e6df..127c0d8 100644
  		ret = rtw89_core_tx_write(rtwdev, vif, sta, skb, &qsel);
  		if (ret) {
 -			rtw89_warn(rtwdev, "pending tx failed with %d\n", ret);
+-			dev_kfree_skb_any(skb);
 +			rtw89_warn_ratelimited(rtwdev, "pending tx failed with %d\n", ret);
- 			dev_kfree_skb_any(skb);
++			ieee80211_free_txskb(rtwdev->hw, skb);
  		} else {
  			rtw89_core_tx_kick_off(rtwdev, qsel);
 @@ -6927,6 +6929,7 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)

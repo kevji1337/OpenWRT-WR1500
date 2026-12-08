@@ -59,8 +59,8 @@ index e4f6fb5..b31e6df 100644
  	rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, true);
  	rtw89_hci_stop(rtwdev);
 +	/* wait for a TX queue work that started before RUNNING was cleared */
-+	cancel_work_sync(&rtwdev->txq_work);
 +	cancel_delayed_work_sync(&rtwdev->txq_reinvoke_work);
++	cancel_work_sync(&rtwdev->txq_work);
  	rtw89_hci_deinit(rtwdev);
  	rtw89_mac_pwr_off(rtwdev);
  	rtw89_hci_reset(rtwdev);

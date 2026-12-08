@@ -346,7 +346,7 @@ new file mode 100644
 index 0000000..3d79570
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/dfs.c
-@@ -0,0 +1,595 @@
+@@ -0,0 +1,605 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* Copyright(c) 2007 - 2020  Realtek Corporation
 + *
@@ -627,15 +627,26 @@ index 0000000..3d79570
 +			  enum nl80211_dfs_regions region)
 +{
 +	struct rtw89_dfs_info *dfs = &rtwdev->dfs;
++	const struct cfg80211_chan_def *chandef;
++	bool radar = false;
 +
 +	if (!dfs->supported || dfs->region == region)
 +		return;
 +
++	chandef = rtw89_dfs_chandef(rtwdev);
++	if (chandef)
++		radar = cfg80211_chandef_dfs_required(rtwdev->hw->wiphy, chandef,
++						      NL80211_IFTYPE_AP) > 0;
++
 +	spin_lock_bh(&dfs->lock);
 +	dfs->region = region;
-+	rtw89_dfs_select_types(dfs, rtw89_dfs_chandef(rtwdev));
++	rtw89_dfs_select_types(dfs, chandef);
 +	rtw89_dfs_reset(dfs);
++	dfs->rpt_en = radar && dfs->types;
 +	spin_unlock_bh(&dfs->lock);
++
++	if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
++		rtw89_dfs_hw_rpt(rtwdev, dfs->rpt_en);
 +
 +	rtw89_debug(rtwdev, RTW89_DBG_DFS, "DFS region %s\n",
 +		    rtw89_dfs_region_str(region));
