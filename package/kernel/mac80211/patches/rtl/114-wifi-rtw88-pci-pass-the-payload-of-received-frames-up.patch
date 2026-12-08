@@ -95,7 +95,7 @@ index 1459563..e758ad3 100644
 +	struct rtw_pci *rtwpci = (struct rtw_pci *)rtwdev->priv;
 +	struct sk_buff *skb;
 +
-+	skb = rtw_pci_alloc_rx_skb(rtwpci, GFP_ATOMIC);
++	skb = rtw_pci_alloc_rx_skb(rtwpci, GFP_ATOMIC | __GFP_NOMEMALLOC);
 +	if (!skb)
 +		return -ENOMEM;
 +

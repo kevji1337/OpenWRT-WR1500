@@ -409,7 +409,7 @@ index a304672..9129bf1 100644
  	dev_kfree_skb_any(prev);
  }
  
-@@ -690,11 +699,21 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
+@@ -690,11 +699,22 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
  	struct rtw_pci_rx_buffer_desc *buf_desc;
  	u32 desc_sz = chip->rx_buf_desc_sz;
  	u16 total_pkt_size;
@@ -430,8 +430,9 @@ index a304672..9129bf1 100644
 +
  	/* rx tag mismatch, throw a warning */
  	if (total_pkt_size != rtwpci->rx_tag)
- 		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
-@@ -819,7 +838,7 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
+-		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
++		dev_warn_ratelimited(rtwdev->dev, "pci bus timeout, check dma status\n");
+@@ -819,7 +839,7 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
  	size = skb->len;
  
  	if (queue == RTW_TX_QUEUE_BCN)
@@ -440,7 +441,7 @@ index a304672..9129bf1 100644
  	else if (!avail_desc(ring->r.wp, ring->r.rp, ring->r.len))
  		return -ENOSPC;
  
-@@ -827,9 +846,9 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
+@@ -827,9 +847,9 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
  	memset(pkt_desc, 0, tx_pkt_desc_sz);
  	pkt_info->qsel = rtw_pci_get_tx_qsel(skb, queue);
  	rtw_tx_fill_tx_desc(rtwdev, pkt_info, skb);
@@ -452,7 +453,7 @@ index a304672..9129bf1 100644
  		return -EBUSY;
  
  	/* after this we got dma mapped, there is no way back */
-@@ -971,7 +990,7 @@ static void rtw_pci_tx_isr(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
+@@ -971,7 +991,7 @@ static void rtw_pci_tx_isr(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
  			break;
  		}
  		tx_data = rtw_pci_get_tx_data(skb);
@@ -461,7 +462,7 @@ index a304672..9129bf1 100644
  				 DMA_TO_DEVICE);
  
  		/* just free command packets from host to card */
-@@ -1065,7 +1084,7 @@ static u32 rtw_pci_rx_napi(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
+@@ -1065,7 +1085,7 @@ static u32 rtw_pci_rx_napi(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
  		rtw_pci_dma_check(rtwdev, ring, cur_rp);
  		skb = ring->buf[cur_rp];
  		dma = *((dma_addr_t *)skb->cb);
@@ -470,7 +471,7 @@ index a304672..9129bf1 100644
  					DMA_FROM_DEVICE);
  		rx_desc = skb->data;
  		ret = rtw_rx_query_rx_desc(rtwdev, rx_desc,
-@@ -1081,7 +1100,7 @@ static u32 rtw_pci_rx_napi(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
+@@ -1081,7 +1101,7 @@ static u32 rtw_pci_rx_napi(struct rtw_dev *rtwdev, struct rtw_pci *rtwpci,
  		 * discard the frame if none available
  		 */
  		new_len = pkt_stat.pkt_len + pkt_offset;
@@ -479,7 +480,7 @@ index a304672..9129bf1 100644
  			rtw_dbg(rtwdev, RTW_DBG_RX,
  				"oversized RX packet: %u\n", new_len);
  			goto next_rp;
-@@ -1573,6 +1592,8 @@ static int rtw_pci_setup_resource(struct rtw_dev *rtwdev, struct pci_dev *pdev)
+@@ -1573,6 +1593,8 @@ static int rtw_pci_setup_resource(struct rtw_dev *rtwdev, struct pci_dev *pdev)
  
  	rtwpci = (struct rtw_pci *)rtwdev->priv;
  	rtwpci->pdev = pdev;
@@ -488,7 +489,7 @@ index a304672..9129bf1 100644
  
  	/* after this driver can access to hw registers */
  	ret = rtw_pci_io_mapping(rtwdev, pdev);
-@@ -1627,6 +1648,7 @@ static const struct rtw_hci_ops rtw_pci_ops = {
+@@ -1627,6 +1649,7 @@ static const struct rtw_hci_ops rtw_pci_ops = {
  
  static int rtw_pci_request_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
  {
@@ -496,7 +497,7 @@ index a304672..9129bf1 100644
  	unsigned int flags = PCI_IRQ_INTX;
  	int ret;
  
-@@ -1638,8 +1660,9 @@ static int rtw_pci_request_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
+@@ -1638,8 +1661,9 @@ static int rtw_pci_request_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
  		rtw_err(rtwdev, "failed to alloc PCI irq vectors\n");
  		return ret;
  	}
@@ -507,7 +508,7 @@ index a304672..9129bf1 100644
  					rtw_pci_interrupt_handler,
  					rtw_pci_interrupt_threadfn,
  					IRQF_SHARED, KBUILD_MODNAME, rtwdev);
-@@ -1653,7 +1676,9 @@ static int rtw_pci_request_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
+@@ -1653,7 +1677,9 @@ static int rtw_pci_request_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
  
  static void rtw_pci_free_irq(struct rtw_dev *rtwdev, struct pci_dev *pdev)
  {
@@ -518,7 +519,7 @@ index a304672..9129bf1 100644
  	pci_free_irq_vectors(pdev);
  }
  
-@@ -1923,6 +1948,204 @@ void rtw_pci_shutdown(struct pci_dev *pdev)
+@@ -1923,6 +1949,204 @@ void rtw_pci_shutdown(struct pci_dev *pdev)
  }
  EXPORT_SYMBOL(rtw_pci_shutdown);
  
@@ -662,7 +663,7 @@ index a304672..9129bf1 100644
 +					0, KBUILD_MODNAME, rtwdev);
 +	if (ret) {
 +		rtw_err(rtwdev, "failed to request irq %d\n", ret);
-+		ieee80211_unregister_hw(hw);
++		rtw_unregister_hw(rtwdev, hw);
 +		goto err_napi_deinit;
 +	}
 +
