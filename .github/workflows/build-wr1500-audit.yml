@@ -117,7 +117,7 @@ jobs:
             cat profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
             echo "}"
           } > /tmp/ks_test.nft
-          nft -c -f /tmp/ks_test.nft
+          sudo nft -c -f /tmp/ks_test.nft
 
       - name: Run cppcheck on custom C drivers and utilities
         run: |
