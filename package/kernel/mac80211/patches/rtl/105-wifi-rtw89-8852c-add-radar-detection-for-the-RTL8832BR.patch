@@ -346,7 +346,7 @@ new file mode 100644
 index 0000000..3d79570
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/dfs.c
-@@ -0,0 +1,605 @@
+@@ -0,0 +1,606 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* Copyright(c) 2007 - 2020  Realtek Corporation
 + *
