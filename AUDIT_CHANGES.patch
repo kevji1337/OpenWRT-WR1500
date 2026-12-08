@@ -1,0 +1,1850 @@
+diff --git a/audit/00_EXECUTIVE_SUMMARY.md b/audit/00_EXECUTIVE_SUMMARY.md
+new file mode 100644
+index 0000000000..1a2fa0c56d
+--- /dev/null
++++ b/audit/00_EXECUTIVE_SUMMARY.md
+@@ -0,0 +1,52 @@
++# 00. Итоговое резюме технического аудита (Executive Summary)
++
++- **Проект:** `https://github.com/tdrkDev/OpenWRT-WR1500/`
++- **Целевое устройство:** **Cudy WR1500 V1.0** (SoC Realtek RTL8197FH-VE5-CG, MIPS 24Kc 1 ядро 1 ГГц, 128 МБ DDR2, 16 МБ SPI-NOR, коммутатор RTL8367RB-VC, Wi-Fi 2.4G RTL8197G SoC, Wi-Fi 5G RTL8832BR).
++- **Исходное состояние (`main`):** коммит `72e80657cd92c0a98a6c2664ac4745ff433b054f` — **79** кастомных коммитов поверх upstream OpenWrt `r36593` (`220866c5cf`, ядро **6.18.52**).
++- **Ветка с исправлениями:** локальная ветка `audit/firmware-hardening` (в удалённый репозиторий изменения **не** отправлялись).
++
++## Ключевые результаты исследования
++
++Проведённый аудит показал, что проект представляет собой качественную инженерную работу по переносу нового SoC RTL8197F, внешнего коммутатора RTL8367RB-VC и радиомодуля RTL8832BR на современное ядро Linux 6.18. Однако в исходном состоянии (`72e80657cd`) присутствует ряд критических и серьёзных дефектов, препятствующих надёжной работе в режиме 24/7:
++
++1. **CRITICAL (`rtw89` патч `128`, `WR-01`):** при таймауте ожидания `rx_tag_wait` драйвер 5 ГГц не сдвигал `bd_ring->wp` и оставлял устаревшую 0-ю кеш-линию RXBD, что на non-coherent MIPS 24Kc способно навсегда остановить приём (RX stall). **Исправлено.**
++2. **HIGH (`mac80211` патч `393`, `WR-02`):** гонка без `sta->ps_lock` между `purge_old_ps_buffers()` и пробуждением клиента вызывала двойное вычитание и отрицательное переполнение счётчиков памяти PS-буфера. **Исправлено.**
++3. **HIGH (`rtw88` патчи `110`, `114`, `WR-04`):** нелимитированный вывод ошибок DMA в UART (`38400` baud) мог замораживать CPU, аллокатор `rtw_pci_soc_rx_refill` тратил аварийный пул памяти без `__GFP_NOMEMALLOC`, а при сбое IRQ вызывалась неверная функция отрегистрации. **Исправлено.**
++4. **MEDIUM–HIGH (`rtl8197f_eth.c`, `rtl8197f_nat.c`, `WR-05`, `WR-06`):** устранены OOB-чтения и целочисленные underflow в `tx_offload()`, отсутствие `skb_ensure_writable()` в `dsa_untag()`, отсутствие `synchronize_irq()` и риск RTNL-deadlock при двойном `napi_disable()`, смешение L3-зон с одинаковым MAC в `nat_netif_get()`, пропуск CVLAN/PPPoE и невыровненный ETH mangle в `rtl8197f_nat.c`. **Исправлено.**
++5. **MEDIUM (`rtw89` `105`/`122`/`124`/`realtek.mk`, `SPIC`, `rt-loader`, `300-05`, `cpuclk`, `bdinfo`, `WR-07..10`):** исправлены порядок остановки workqueue, освобождение TX SKB, обновление HW DFS при смене региона, зависимость `rtw8832br-firmware`, усечение TX без адреса в `spi-realtek-spic.c`, защита от `count == 0` и барьеры кеша в `rt-loader`, барьеры/биты `HW_STRAP` в `300-05`, безопасность временных файлов и обработка ошибок в `init.d/cpuclk`, бинарный режим и `\r\n` в `cudy-bdinfo-read.c`. **Исправлено.**
++6. **Архитектурные и конфигурационные риски (остаются открытыми под контроль владельца, `WR-03`, `WR-11..16`):**
++   - Аппаратный outbound NAPT и `ROUTE_PROCESS_ARP` в ASIC RTL8197F допускают обход `firewall4` из LAN при коллизиях хеша или межподсетевом offload;
++   - В релизной конфигурации `config.buildinfo` отключены `CC_STACKPROTECTOR` и `KALLSYMS`;
++   - Патч `010-jshn` снимает фильтрацию ключей при `jshn -r`;
++   - Параметр `pcie_realtek.panic_on_link_down=1` перезагружает роутер при сбое PCIe;
++   - `luci-theme-proton2025` поставляется через внешний `custom` фид без рецепта в git.
++
++## Верификация и готовность
++
++- На текущем хосте Windows подтверждена корректность **148** `.patch` файлов (`0` ошибок hunk/смещений), синтаксис Python-скриптов, функциональный тест генератора заголовков `realtek-cvimg.py`, синтаксис 6 shell-скриптов (`sh -n`) и подлинность бинарного `recovery.bin` по SHA-256.
++- **Ограничение:** полная компиляция OpenWrt / ядра 6.18.52 и запуск на физическом Cudy WR1500 V1.0 на данном Windows-хосте невозможны без Linux/Docker среды сборки и самого устройства.
++- **Итоговый вердикт:** исходный `main` **не рекомендуется** для 24/7 без исправлений (`NO-GO`); ветка `audit/firmware-hardening` готова к сборке по [`18_BUILD_GUIDE.md`](18_BUILD_GUIDE.md) и полевому тестированию по [`17_HARDWARE_VALIDATION_PLAN.md`](17_HARDWARE_VALIDATION_PLAN.md).
++
++## Навигация по документам аудита (`audit/`)
++
++- [01_REPOSITORY_INVENTORY.md](01_REPOSITORY_INVENTORY.md) — инвентаризация веток, тегов, релизов и бинарников
++- [02_ARCHITECTURE.md](02_ARCHITECTURE.md) — архитектура прошивки и подсистем
++- [03_HARDWARE_ANALYSIS.md](03_HARDWARE_ANALYSIS.md) — анализ SoC RTL8197FH, 24Kc, кешей, DMA и флеша
++- [04_UPSTREAM_DIFF.md](04_UPSTREAM_DIFF.md) — сравнение 79 коммитов с upstream OpenWrt `r36593`
++- [05_THREAT_MODEL.md](05_THREAT_MODEL.md) — активы, границы доверия и матрица угроз
++- [06_SECURITY_AUDIT.md](06_SECURITY_AUDIT.md) — аудит безопасности ядра и user space
++- [07_KERNEL_AUDIT.md](07_KERNEL_AUDIT.md) — аудит ядра 6.18.52 и DTS
++- [08_DRIVERS_AUDIT.md](08_DRIVERS_AUDIT.md) — аудит Wi-Fi (`rtw88`/`rtw89`/`mac80211`) и SPI NOR
++- [09_NETWORK_AUDIT.md](09_NETWORK_AUDIT.md) — аудит `rtl8197f_eth`, `rtl8197f_nat` и DSA
++- [10_PERFORMANCE_AUDIT.md](10_PERFORMANCE_AUDIT.md) — производительность, RAM и тепловые ограничения
++- [11_SUPPLY_CHAIN_AUDIT.md](11_SUPPLY_CHAIN_AUDIT.md) — аудит `packages.tdrk.dev`, CI и подписей
++- [12_FLASH_AND_RECOVERY_AUDIT.md](12_FLASH_AND_RECOVERY_AUDIT.md) — разметка флеша, `rt-loader`, `sysupgrade`, recovery
++- [13_FINDINGS.md](13_FINDINGS.md) — сводный реестр подтверждённых и опровергнутых находок
++- [14_REMEDIATION_PLAN.md](14_REMEDIATION_PLAN.md) — план доработок P1/P2
++- [15_IMPLEMENTED_FIXES.md](15_IMPLEMENTED_FIXES.md) — описание 7 коммитов на `audit/firmware-hardening`
++- [16_TEST_RESULTS.md](16_TEST_RESULTS.md) — отчёт о проверках и блокерах среды
++- [17_HARDWARE_VALIDATION_PLAN.md](17_HARDWARE_VALIDATION_PLAN.md) — чеклист тестирования на реальном WR1500
++- [18_BUILD_GUIDE.md](18_BUILD_GUIDE.md) — пошаговое руководство по воспроизводимой сборке
++- [19_RELEASE_READINESS.md](19_RELEASE_READINESS.md) — заключение о готовности к релизу
++- [20_REMAINING_RISKS.md](20_REMAINING_RISKS.md) — реестр оставшихся рисков
++- [PROGRESS.md](PROGRESS.md) — статус выполнения всех этапов аудита
+diff --git a/audit/01_REPOSITORY_INVENTORY.md b/audit/01_REPOSITORY_INVENTORY.md
+new file mode 100644
+index 0000000000..230f03d9ea
+--- /dev/null
++++ b/audit/01_REPOSITORY_INVENTORY.md
+@@ -0,0 +1,85 @@
++# 01. Инвентаризация репозитория (Repository Inventory)
++
++## 1. Общие сведения о репозитории
++
++- **Источник:** `https://github.com/tdrkDev/OpenWRT-WR1500/`
++- **Локальный путь аудита:** `C:\programming\WR1500\OpenWRT-WR1500`
++- **Корневая директория с файлами документации/релиза:** `C:\programming\WR1500` (файлы ветки `docs` + релизный `recovery.bin`)
++- **Ветки удалённого репозитория:**
++  - `docs` (ветка по умолчанию на GitHub: README, `release.sh`, `recovery_install.py`, `tftp.sh`, `tftp.bat`, изображения)
++  - `main` (полное дерево исходного кода OpenWrt с кастомизациями проекта)
++- **Исходный commit SHA ветки `main`:** `72e80657cd92c0a98a6c2664ac4745ff433b054f`
++- **Рабочая ветка аудита:** `audit/firmware-hardening` (ответвлена от `72e80657cd92c0a98a6c2664ac4745ff433b054f`)
++- **Базовый upstream-коммит OpenWrt:** `220866c5cf` (`bmips: fix iudma table match`, Wed Sep 23 12:18:33 2026 +0000), ревизия `r36593`
++- **Количество собственных коммитов проекта поверх upstream:** 79 (`r36593+79-220866c5cf`), автор всех 79 коммитов: Roman Rikhter (`teledurak@gmail.com`)
++- **Issues / Pull Requests на GitHub:** 0 (открытых и закрытых Issues/PR нет)
++
++## 2. Теги, релизы и внешние артефакты
++
++- **Теги и релизы:**
++  1. `wr1500-2026.09.27-12.39-snapshot` (первый релиз)
++  2. `wr1500-2026.09.28-17.40-snapshot` (актуальный `Latest` релиз, соответствует `main` @ `72e80657cd`)
++- **Проверенный локальный образ [recovery.bin](file:///C:/programming/WR1500/recovery.bin):**
++  - Размер: `11 206 715` байт (`0xab003b`)
++  - SHA-256: `ab3c8edb617efdbcd36e1bd67ded4f802698b952939f1f08bda7053572db9b2c` (совпадает с `openwrt-wr1500-2026.09.28-17.40-snapshot-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin` из `sha256sums` релиза)
++  - Структура: `0x00000..0x2FFFF` (192 KiB нулей с маркером `OEM_BOOT 00000000` на `0x1FC00`), `0x30000` — uImage (`0x27051956`), `0x30040` — Realtek `cs6c` + `rt-loader` + LZMA-ядро, `0x300000` — SquashFS (`hsqs`, block size 1024 KiB, XZ) + `fwtool` metadata.
++- **Метаданные релиза (`release_artifacts/`):**
++  - Ядро Linux: `6.18.52`, `vermagic`: `20664910df72dc5f8e0669ed0a1ae39c`
++  - Архитектура пакетов: `mipsel_24kc`
++  - Целевой профиль: `realtek/rtl8197f` / `cudy_wr1500` (`supported_devices`: `["cudy,wr1500", "R76"]`)
++  - Репозиторий пакетов: `https://packages.tdrk.dev/wr1500-2026.09.28-17.40-snapshot/` (активны ветки `base`, `luci`, `packages`, `custom`, `targets/realtek/rtl8197f/packages`; `routing`, `telephony`, `video` возвращают 404 на `index.json`).
++  - Фиды (`feeds.buildinfo`):
++    - `packages`: `7f0f2d43acc004846be7208579dec79b4c109ee8`
++    - `luci`: `0834d099439e4ba788b4c33c54616d8ee9df5c6e`
++    - `routing`: `cc66db23430a923df3fe7941a097c5fd4040087b`
++    - `telephony`: `2618106d5846a4a542fdf5809f0d3ed228ce439b`
++    - `video`: `094bf58da6682f895255a35a84349a79dab4bf95`
++    - `custom`: `src-link custom /home/tdrk/openwrt/stock/custom-feed` (локальный фид на машине разработчика, содержит `luci-theme-proton2025` `1.4.2-r1`, отсутствует в Git-репозитории).
++
++## 3. Полная карта модифицированных и добавленных файлов (93 файла, +26676 / -54)
++
++### 3.1. Платформа, ядро, DTS и загрузчик (`target/linux/`, `config/`, `scripts/`)
++- `config/Config-kernel.in` — опция `KERNEL_BOOTPARAM_SOFTLOCKUP_PANIC`
++- `target/linux/generic/config-6.18` — `# CONFIG_DETECT_HUNG_TASK_BLOCKER is not set`
++- `target/linux/generic/files/drivers/net/phy/{rtl8366_smi.c,rtl8366_smi.h,rtl8367b.c}` — поддержка чипа `RTL8367RB-VC` (ID `0x0030`/`0x6642`) и фикс `debugfs`
++- `target/linux/realtek/Makefile`, `modules.mk` — добавление subtarget `rtl8197f`, фикс зависимостей `kmod-hasivo-mcu-sensor`
++- `target/linux/realtek/rtl8197f/{config-6.18,target.mk}` — конфигурация ядра 6.18 для RTL8197F (`24kc`, LE, non-coherent DMA, `HZ=250`, `PSTORE_PMSG`)
++- `target/linux/realtek/rtl8197f/base-files/etc/board.d/{02_network,04_defaults}` — порты `lan1..lan3`/`wan`, MAC-адреса из `cfg`, отключение GRO на `phy0-ap0`/`phy1-ap0`, дефолты Wi-Fi из `bdinfo`
++- `target/linux/realtek/dts/{rtl8197f.dtsi,rtl8197fh_cudy_wr1500.dts}` — описание SoC и платы Cudy WR1500 V1.0
++- `target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/{rtl8197f_eth.c,rtl8197f_eth.h,rtl8197f_nat.c}` — драйвер Ethernet CPU-порта и движок аппаратного NAPT offload (3271 строка нового кода)
++- `target/linux/realtek/files-6.18/drivers/pci/controller/pcie-realtek.c`, `drivers/phy/realtek/phy-rtk-pcie.c` — поддержка RTL8197F PCIe + мониторинг/panic при падении линка
++- `target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c` — драйвер SPI-NOR контроллера SPIC (242 строки)
++- `target/linux/realtek/files-6.18/drivers/watchdog/rtl819x_wdt.c` — драйвер аппаратного watchdog (177 строк)
++- `target/linux/realtek/image/rtl8197f.mk`, `scripts/realtek-cvimg.py`, `target/linux/realtek/image/rt-loader/{Makefile,include/board.h,src/board.c,src/main.c}` — сборка `rt-loader`, `cs6c` заголовков и `recovery.bin`
++- Патчи ядра `target/linux/realtek/patches-6.18/`:
++  - `300-04-realtek-add-rtl8197f-platform-support.patch`
++  - `300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch`
++  - `308-tune-switch-4kec.patch`
++  - `320-irqchip-realtek-rtl-add-rtl8197f-support.patch`
++  - `321-gpio-realtek-otto-add-rtl8197f-support.patch`
++  - `322-spi-add-realtek-spic-driver.patch`
++  - `332-watchdog-add-Realtek-RTL819x-watchdog-driver.patch`
++  - `712-net-phy-add-an-MDIO-SMBus-library.patch` (и `package/kernel/linux/modules/netdevices.mk`)
++  - `719-net-ethernet-add-rtl8197f-ethernet.patch`
++  - `725-net-dsa-realtek-rtl8365mb-add-RTL8367D-family-support.patch`
++  - `726-net-dsa-realtek-rtl8365mb-keep-PVID-0-on-VLAN-unaware-ports.patch`
++  - `727-net-dsa-realtek-rtl8365mb-key-VID-0-with-SVL-on-the-RTL8367D.patch`
++  - `810`, `821`, `822` (обновления контекста/совместимости)
++
++### 3.2. Wi-Fi драйверы и прошивки (`package/kernel/mac80211/`, `package/firmware/`)
++- `package/kernel/mac80211/{Makefile,realtek.mk}` — пакеты `kmod-rtw88-8197g`, `kmod-rtw88-8197ge`, исключение `rtl8852ce-firmware` на `rtl8197f`
++- `package/firmware/rtw8197g-firmware/` (`rtw8197g_fw.bin`, 60 368 байт, SHA-256 `247480a7...`)
++- `package/firmware/rtw8832br-firmware/` (`rtw8832br_fw.bin`, 951 288 байт, SHA-256 `ef622499...`)
++- `package/kernel/mac80211/patches/rtl/100-*` .. `109-*`, `120-*` .. `131-*` — форки/патчи `rtw89` (RTL8832BR, калибровка из DT, zero-copy RX/TX frag_list, DFS radar detection, AQL, flush_sta, non-coherent RX tag polling, лимит очереди 4 MiB, rate-limit логов, подавление зависаний TX/IRQ)
++- `package/kernel/mac80211/patches/rtl/110-*` .. `116-*` — форки/патчи `rtw88` (поддержка встроенного SoC MAC `RTL8197G`, MAC из DT, IQK, DPK, zero-copy RX payload, вынос TX-дескрипторов из skb)
++- `package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch` — расширение и ограничение по памяти PS-буфера mac80211
++
++### 3.3. Пользовательское пространство (`package/`)
++- `package/base-files/files/lib/functions/uci-defaults.sh` — хранение `gro` как boolean в `board.json`
++- `package/libs/libubox/{Makefile,patches/010-jshn-keep-key-names-when-loading-JSON.patch}` — сохранение имён ключей JSON в `jshn -r`
++- `package/utils/cudy-bdinfo-read/` — утилита расшифровки DES-CBC раздела `bdinfo`
++- `package/utils/luci-app-cpuclk/` — LuCI UI + `init.d/cpuclk` для разгона CPU (1050–1200 МГц)
++
++### 3.4. Внерепозиторные/документационные файлы (`docs` ветка в `C:\programming\WR1500`)
++- `README.md`, `README.ru.md`, `release.sh`, `recovery_install.py`, `tftp.sh`, `tftp.bat`, `cudy.png`, `cudy-ru.png`
++- `AGENTS.md` в репозитории отсутствует.
+diff --git a/audit/02_ARCHITECTURE.md b/audit/02_ARCHITECTURE.md
+new file mode 100644
+index 0000000000..5be5a64e5f
+--- /dev/null
++++ b/audit/02_ARCHITECTURE.md
+@@ -0,0 +1,62 @@
++# 02. Архитектура прошивки (OpenWRT-WR1500)
++
++## 1. Общая структурная схема
++
++```
++                 +-----------------------------------------------+
++                 |        User Space (OpenWrt Snapshot r36593)    |
++                 |  LuCI (uhttpd+rpcd+ucode), netifd, firewall4, |
++                 |  dnsmasq, odhcpd, dropbear, apk-mbedtls,      |
++                 |  smartdns, pbr, wireguard, sqm, collectd,     |
++                 |  cudy-bdinfo-read, luci-app-cpuclk            |
++                 +-----------------------+-----------------------+
++                                         | netlink / nl80211 / nf_flowtable / sysfs / mtd
++                 +-----------------------v-----------------------+
++                 |           Linux Kernel 6.18.52 (MIPS32r2 LE)  |
++                 |  mac80211 (ps_buffer 393) + cfg80211 + DSA    |
++                 +------+----------------+---------------+-------+
++                        |                |               |
++         +--------------v--+    +--------v-------+   +---v---------------+
++         | rtw88 (8197ge)  |    | rtw89 (8852ce) |   | rtl8197f_eth      |
++         | SoC WLAN MAC    |    | PCIe Wi-Fi 6   |   | + rtl8197f_nat    |
++         | (RTL8197G 2.4G) |    | (RTL8832BR 5G) |   | (SWCORE NAPT)     |
++         +--------+--------+    +--------+-------+   +---+--------+------+
++                  | SoC bus              | PCIe          | RGMII  | SMI (GPIO)
++                  |                      |               |        |
++         +--------v--------+    +--------v-------+   +---v--------v------+
++         | RTL8197FH SoC   |    | RTL8832BR(E)   |   | RTL8367RB-VC      |
++         | (eFuse 0x780)   |    | (cfg cal nvmem)|   | (rtl8365mb DSA)   |
++         +-----------------+    +----------------+   | lan1 lan2 lan3 wan|
++                                                     +-------------------+
++```
++
++## 2. Цепочка загрузки и восстановления
++
++1. **Realtek Boot Code (`0x000000..0x020000`, RO):**
++   - Выполняет раннюю инициализацию DDR2, CPU PLL (1000 МГц), SPIC, switch core.
++   - При удержании кнопки RESET (>5 с) переходит в режим TFTP Recovery (`192.168.1.6` на порту WAN), принимает `recovery.bin` с маркером `OEM_BOOT 00000000` на `0x1FC00` и footer `fwtool`, прошивает флеш начиная с `0x40000`.
++   - При обычной загрузке ищет заголовок `cs6c` (после 64-байтного `uImage`) начиная с `0x40000`, проверяет BE16 сумму, копирует payload в `0x80a00000` и прыгает туда.
++2. **`rt-loader` (`target/linux/realtek/image/rt-loader`):**
++   - `board_init()` останавливает watchdog (`WDTCNR`) и NIC DMA (`NIC_CPUICR`, `NIC_CPUIIMR`).
++   - Переносит себя с LZMA-сжатым ядром+DTB в конец 128 MiB RAM (выше `ramoops@7000000`), распаковывает ядро в `0x80100000` и передаёт управление.
++3. **Ранняя инициализация ядра (`300-04`, `300-05`):**
++   - `realtek_prom_init()` -> `rtl8197f_apply_early_quirks()`: отключает watchdog, маршрутизирует CP0 таймер (input 47) на CPU IRQ 7, настраивает early_printk (`uart0`, 38400 8N1).
++   - `realtek_measure_hpt_freq()` -> `rtl8197f_set_cpu_clock()`: читает `cpuclk` (`0xff0000`) через SPIC FIFO (`CLKS` + `sel` + `~sel`). Если `12 <= sel <= 15` (1050–1200 МГц) и не зажата кнопка WPS (`gpio1 2`), переключает VCO-диапазон `PLL1` и `HW_STRAP` с ожиданием (`wait`) прерывания clock generator (IRQ 27).
++4. **Инициализация подсистем и user space:**
++   - `ramoops` (`0x7000000`, 160 KiB) монтируется в `/sys/fs/pstore` для сохранения логов при panic / watchdog reset.
++   - `rtl819x_wdt` регистрирует `/dev/watchdog` (33.55 с), `procd` периодически сбрасывает таймер; `softlockup_panic=1` вызывает panic -> перезагрузку.
++   - `S19cpuclk` синхронизирует UCI `/etc/config/cpuclk` с разделом `cpuclk` (при WPS failsafe сбрасывает UCI в `1000`).
++   - `board.d/02_network` настраивает `lan1..lan3` (bridge `br-lan`), `wan`, MAC-адреса из `cfg@0x7`, отключает GRO на `phy0-ap0` и `phy1-ap0`.
++   - `board.d/04_defaults` расшифровывает `bdinfo` через `cudy-bdinfo-read` и выставляет заводские SSID, `sae-mixed` пароль и `country`.
++
++## 3. Сетевой путь и тракт данных
++
++- **Проводной LAN ↔ WAN (без Flow Offloading):**
++  - Внешний коммутатор `RTL8367RB-VC` (управляется DSA-драйвером `rtl8365mb`) добавляет 4-байтный CPU tag (`rtl8_4`) и отправляет кадры через RGMII на порт 0 встроенного switch core SoC.
++  - Switch core SoC в `router mode` снимает CPU tag, помещает source port (`SPA`) в RX-дескриптор DMA, `rtl8197f_eth` передаёт пакет в ядро с `METADATA_HW_PORT_MUX` для DSA.
++- **Проводной LAN ↔ WAN (с Hardware Flow Offloading):**
++  - `firewall4` (`nftables`) создаёт `flowtable` с `flags offload` на DSA user-портах (`lan1..lan3`, `wan`).
++  - `rtl8197f_eth_setup_tc()` передаёт `TC_SETUP_FT` в `rtl8197f_nat.c`.
++  - `rtl8197f_nat.c` программирует таблицы switch core SoC (`NETIF`, `VLAN`, `EXTIP`, `L2`, `ARP`, `ROUTE`, `NH`, `NAPT`), переключая `PVID` активных портов на `NAT_VID(netif)`. Ускоряется только **routed IPv4 TCP/UDP** без VLAN и PPPoE (outbound UDP по умолчанию отключён до записи в debugfs `udp_outbound`).
++- **Wi-Fi ↔ LAN/WAN:**
++  - Трафик 2.4 ГГц (`rtw88_8197ge`) и 5 ГГц (`rtw89_8852ce`) всегда проходит через `mac80211`, сетевой стек Linux и CPU (аппаратный NAPT offload на Wi-Fi не распространяется).
+diff --git a/audit/03_HARDWARE_ANALYSIS.md b/audit/03_HARDWARE_ANALYSIS.md
+new file mode 100644
+index 0000000000..c389e56f65
+--- /dev/null
++++ b/audit/03_HARDWARE_ANALYSIS.md
+@@ -0,0 +1,44 @@
++# 03. Анализ аппаратной платформы (Cudy WR1500 V1.0)
++
++## 1. Идентифицированные компоненты платы (перепроверено по DTS, драйверам и внешним техническим источникам)
++
++| Компонент | Модель / Значение | Подтверждение |
++|---|---|---|
++| **Устройство** | Cudy WR1500 V1.0 (board ID `cudy,wr1500`, `R76` — не AX1500!) | `rtl8197fh_cudy_wr1500.dts`, `rtl8197f.mk`, внешние базы (TechInfoDepot) |
++| **SoC** | Realtek RTL8197FH-VE5-CG (28 нм, `BOND_OPTION` = `0x4..0x6` -> `H`, `REVR` = `0x8197fxxx`) | `rtl8197f.dtsi`, `300-04`, Realtek specs |
++| **CPU** | Одноядерный MIPS 24Kc (`CONFIG_CPU_MIPS32_R2`, Little Endian, 1.0 ГГц штатно; I-cache 64 KiB / D-cache 32 KiB, 32 B cache line, `CONFIG_MIPS_L1_CACHE_SHIFT=5`) | `rtl8197f/config-6.18`, `rtl8197f.dtsi`, Realtek specs |
++| **RAM** | 128 MiB DDR2 (`0x0..0x8000000`), интегрированный 16-битный DDR2-533 контроллер (`BOND_OPTION & 0xf` == `0x5` или `0xb`) | `rtl8197fh_cudy_wr1500.dts`, `rt-loader/src/board.c` |
++| **Flash** | 16 MiB SPI-NOR (`XM25QH128DHIQ`), контроллер Realtek SPIC (DesignWare SSI производный), 64-байтный FIFO, single-I/O read `0x03` без dummy cycles | `spi-realtek-spic.c`, `rtl8197fh_cudy_wr1500.dts` |
++| **Ethernet коммутатор** | Realtek RTL8367RB-VC (`family D`, chip ID `0x0030`, chip num `0x6642`), подключён к порту 0 (RGMII) SoC + SMI (`mdc=gpio1 24`, `mdio=gpio1 23`) | `rtl8367b.c`, `725-rtl8365mb`, `rtl8197fh_cudy_wr1500.dts` |
++| **Порты Ethernet** | `port@3`=`lan1`, `port@0`=`lan2`, `port@1`=`lan3`, `port@2`=`wan`, `port@7`=CPU RGMII (`rx-delay 600ps`, `tx-delay 0ps`, 1G FD) | `rtl8197fh_cudy_wr1500.dts` |
++| **Wi-Fi 2.4 GHz** | Встроенный в SoC WLAN MAC (`RTL8197G`, `0x18640000`, `intc` IRQ 29, 802.11b/g/n 2T2R, до 300 Мбит/с), eFuse в SoC (`0x18000780`) | `rtl8197f.dtsi`, `110/112-wifi-rtw88` |
++| **Wi-Fi 5 GHz** | Внешний чип RTL8832BR(E) на шине PCIe 1.1 Gen1 (`pci10ec,b832`, 802.11ax 2T2R, макс. ширина канала 80 МГц), калибровки в разделе `cfg` | `rtl8197fh_cudy_wr1500.dts`, `100/101-wifi-rtw89` |
++| **UART / консоль** | UART0 (`0x18147000`, `100 MHz`, IRQ 9, `38400 8N1`), джамперы R26/R27 на плате | `rtl8197f.dtsi`, `README.md` |
++| **Периферия GPIO** | `led_status_red` (`gpio1 1`), `led_status_blue` (`gpio1 25`), `key_wps` (`gpio1 2`, active low), `reset` (`gpio1 22`, active low) | `rtl8197fh_cudy_wr1500.dts` |
++
++## 2. Критические аппаратные ограничения и особенности архитектуры
++
++1. **Одноядерный CPU MIPS 24Kc без аппаратного SMP/SMT:**
++   - Вся нагрузка маршрутизации, NAT (без HW offload), Wi-Fi softmac (`mac80211`), шифрования (WireGuard, WPA3/CCMP) и веб-интерфейса (LuCI/collectd) конкурирует за единственное ядро.
++   - При скорости WAN ≥ 400–500 Мбит/с софтверный NAT и Wi-Fi трафик упираются в CPU; для проводного LAN↔WAN критичен Hardware Flow Offloading (`rtl8197f_nat.c`), а для Wi-Fi 5 ГГц — zero-copy RX (`103`), `TX_FRAG_LIST` (`104`) и вынос TX-дескрипторов в `rtw88` (`115`).
++2. **Некогерентный DMA (`CONFIG_DMA_NONCOHERENT=y`, `CONFIG_DMA_NEED_SYNC=y`):**
++   - MIPS 24Kc не поддерживает аппаратную когерентность кэшей между CPU D-cache (32 KiB, строка 32 байта) и DMA-мастерами (NIC, RTL8197G, PCIe RTL8832BR).
++   - На данном CPU `dma_sync_for_cpu(..., DMA_FROM_DEVICE)` для префетча отсутствует (no-op): корректность целиком зависит от того, чтобы CPU **не читал** кэш-линию буфера до завершения DMA и выполнял инвалидацию кэша *перед* передачей буфера устройству и *повторно* перед retry-чтением RX-тега (`128`), либо использовал uncached KSEG1 (`dma_alloc_coherent`) для дескрипторных колец.
++3. **Требования выравнивания (Alignment Requirements):**
++   - MIPS 24Kc не поддерживает невыровненные 32/64-битные доступы в железе: они вызывают Address Error exception и медленную эмуляцию в ядре. Для сетевых буферов критичен `NET_IP_ALIGN = 2` (или `rx_frag` копирование заголовка в `114`) и выравнивание `hci_priv[] __aligned(8)` (`120`).
++4. **Особенности шины PCIe и консольного UART:**
++   - **PCIe bus stall:** При обращении MMIO к PCIe-устройству (RTL8832BR), когда PCIe-линк упал или устройство обесточено, хост-контроллер RTL8197F **намертво вешает шину SoC** (без bus error/timeout IRQ). Поэтому критично не допускать MMIO в `rtw89` после `rtw89_core_stop` (`122`) и мониторить LTSSM (`pcie-realtek.c`).
++   - **UART 38400 baud блокировка:** Вывод строк ядра в последовательную консоль (без DMA/с низким baudrate) удерживает прерывания / задерживает пересылку на ~20–30 мс на каждую строку (`124`, `131`, `README.md`). Любой нелимитированный `pr_warn`/`rtw_warn` в data path вызывает каскадные дропы пакетов и риск softlockup.
++5. **Ограниченный объём RAM (128 MiB DDR2) и Flash (16 MiB SPI-NOR):**
++   - После ядра, Page Pool/DMA колец Ethernet (`1024 * 2 KiB` RX + `256` TX), `rtw88` (`256 * 8 KiB` order-1 буферы), `rtw89` (order-2 `16 KiB` страницы RX + до 4 MiB TXQ + до 2 MiB `ps_buffer`), `ramoops` (160 KiB) и `tmpfs`/LuCI/collectd/smartdns остаётся ~20–30 MiB свободной памяти.
++   - Высокопорядковые `GFP_ATOMIC` аллокации (`order=2` = 16 KiB в `rtw89` и `order=1` = 8 KiB в `rtw88`) крайне чувствительны к фрагментации памяти под длительной нагрузкой.
++   - Flash 16 MiB не имеет wear-leveling на уровне контроллера NOR; частая перезапись `cpuclk` или `overlay`/RRD-логов в JFFS2/overlay ускоряет износ сектора.
++6. **Температурный профиль:**
++   - На SoC RTL8197FH, switch RTL8367RB-VC и Wi-Fi RTL8832BR штатно могут отсутствовать радиаторы, при этом ни один из трёх чипов на WR1500 не экспортирует калиброванный датчик температуры в пользовательский `hwmon` (`330-add-realtek-thernal-driver.patch` не включён в `rtl8197f/config-6.18`, хотя у `rtw89` есть внутренний thermal tracking для DPK). Температурная стабильность при разгоне (1.0 -> 1.2 ГГц) и нагрузке без аппаратных замеров остаётся **неверифицированной**.
++
++## 3. Разметка SPI-NOR Flash и ограничения загрузчика
++
++- **Загрузчик:** Проприетарный Realtek boot code (v3.4.13) в разделе `u-boot` (`0x000000..0x020000`).
++- **TFTP Recovery:** Запускается удержанием кнопки RESET при включении до красно-синего LED (>5 с). Слушает `192.168.1.6:69` на порту **WAN**, принимает файл `recovery.bin` с маркером `OEM_BOOT` на `0x1FC00` и footer-метаданными, записывает флеш **начиная с `0x40000`** (после отбрасывания первых 192 KiB `0x30000`? — см. аудит `12_FLASH_AND_RECOVERY_AUDIT.md`, где проверяется сопоставление смещений), оставляя `u-boot`, `cfg` и `bdinfo` нетронутыми.
++- **Поиск ядра при загрузке:** Boot code ищет `cs6c` (`realtek-cvimg`) заголовок, начиная с `0x40000` (со смещением на 64-байтный заголовок `uImage`), копирует payload (`rt-loader` + LZMA-ядро+DTB) в `0x80a00000` и передаёт управление. `rt-loader` переносит себя в конец 128 MiB RAM (выше `ramoops@7000000`) и распаковывает ядро в `0x80100000`.
++- **Защищённые разделы:** `u-boot` (`0x0..0x20000`), `cfg` (`0x20000..0x30000`), `bdinfo` (`0x30000..0x40000`) и `reserved` (`0xfe0000..0xff0000`) помечены как `read-only` в DTS. `firmware` занимает `0x40000..0xfe0000` (`15.625 MiB` = `16000 KiB`), `cpuclk` — `0xff0000..0x1000000` (`64 KiB`).
+diff --git a/audit/04_UPSTREAM_DIFF.md b/audit/04_UPSTREAM_DIFF.md
+new file mode 100644
+index 0000000000..186f65bac3
+--- /dev/null
++++ b/audit/04_UPSTREAM_DIFF.md
+@@ -0,0 +1,37 @@
++# 04. Анализ отличий от upstream
++
++## 1. Базовая точка ответвления
++
++- **Upstream OpenWrt commit:** `220866c5cf` (`bmips: fix iudma table match`, 2026-09-23, `r36593`).
++- **Дельта проекта (`220866c5cf..72e80657cd`):** ровно 79 коммитов (всё авторство: Roman Rikhter), затрагивающих 93 файла.
++- **Версия ядра:** `6.18.52` (upstream OpenWrt testing/snapshot kernel на момент ответвления).
++- **Версия backports mac80211:** `7.2` (`PKG_RELEASE` увеличен с `3` до `5`).
++
++## 2. Сводка изменений по подсистемам
++
++| Компонент | Upstream база | Отличия в проекте | Классификация |
++|---|---|---|---|
++| **OpenWrt target `realtek`** | Нет subtarget `rtl8197f` | Добавлен subtarget `rtl8197f`, `rtl8197f.mk`, `rt-loader` поддержка LE `rtl8197f`, `realtek-cvimg.py`, `board.d/{02_network,04_defaults}`, `308-tune-switch-4kec.patch` | Новый порт платформы |
++| **Linux Kernel (архитектура)** | Generic Realtek MIPS BE (`rtl838x`/`839x`/`93xx`) | `300-04` (RTL8197F LE SoC, IRQ7 CP0 timer, early printk), `300-05` (flash CPU overclock + WPS failsafe), `320` (intc linear IRR), `321` (GPIO reversed), `Config-kernel.in` (`SOFTLOCKUP_PANIC`), `generic/config-6.18` (`DETECT_HUNG_TASK_BLOCKER`) | Новый SoC + локальные расширения |
++| **SPI-NOR & Watchdog** | Нет драйверов RTL8197F | Новые драйверы `spi-realtek-spic.c` (`322`) и `rtl819x_wdt.c` (`332`) | Новые драйверы |
++| **PCIe / PHY** | Базовые `pcie-realtek.c` и `phy-rtk-pcie.c` для RTL9607C | Добавлен `rtl8197f-pcie`, syscon PERST#, polling LTSSM раз в 1 с с `panic()` при падении линка | Модификация + workaround стабильности |
++| **Ethernet & HW NAT** | Нет драйвера RTL8197F | Полностью новые `rtl8197f_eth.c`, `rtl8197f_eth.h`, `rtl8197f_nat.c` (`719`) | Новый драйвер + offload |
++| **DSA `rtl8365mb` / `rtl8367b`** | Поддержка RTL8367S/C в `rtl8365mb`, без RTL8367D; `rtl8367b.c` в generic | `725` (поддержка RTL8367D / RTL8367RB-VC), `726` (PVID 0 для VLAN-unaware портов, `Fixes: 9da2c8672f77`), `727` (SVL для VID 0 на RTL8367D); в `rtl8367b.c` добавлен RTL8367RB-VC (`0x0030`/`0x6642`) | Серьёзные доработки + исправления багов DSA |
++| **`rtw88` (2.4 ГГц)** | PCI/USB/SDIO драйвер без RTL8197G SoC | `110` (SoC platform bus glue + меньше RX-буферов), `111` (MAC из DT), `112` (RTL8197G 7662 строки), `113` (IQK), `114` (zero-copy RX payload), `115` (вынос TX-дескрипторов из skb), `116` (DPK) | Крупный форк/порт драйвера |
++| **`rtw89` (5 ГГц)** | Upstream `rtw8852c`, без RTL8832BR, без RX zero-copy/frag_list/AQL | `100` (RTL8832BR без 160 МГц), `101` (DT calibration/freq-limit), `102` (RF cal), `103` (zero-copy RX), `104` (TX frag_list), `105` (DFS radar для 8832BR), `106`–`109` (low-latency TX, flush_sta, AQL), `120`–`131` (align, 4 MiB txq limit, workqueue stop, `__GFP_NOMEMALLOC`, ratelimits, irq fix, RPP fixes, non-coherent RX tag polling, TX stall monitor) | Глубокий форк и оптимизация под non-coherent 1-core MIPS |
++| **`mac80211`** | Лимиты PS-буфера: 64/AC, 512 total | `393` (256/AC, 1024 total, 2 MiB bytes limit, debugfs `ps_buffer`) | Локальная модификация core |
++| **`libubox` / `base-files`** | `jshn -r` заменяет спецсимволы в ключах на `_`; `uci-defaults` строковый GRO | `010-jshn-keep-key-names-when-loading-JSON.patch`, `uci-defaults.sh` boolean `gro` (чтобы сохранить `phy0-ap0` ключ в `board.json`) | Изменение поведения `jshn` (имеет последствия безопасности) |
++| **LuCI / `netifd` / `firewall4`** | Upstream `r36593` / фиды `2026-09` | Непосредственно в дереве не модифицировались; добавлены `cudy-bdinfo-read` и `luci-app-cpuclk`, плюс внешний `luci-theme-proton2025` | Без патчей ядра LuCI/netifd/fw4 |
++| **Фикс сборки `realtek` (upstream bugs)** | Сломанная сборка `kmod-hasivo-mcu-sensor` и `kmod-sfp` | `0bc2a5ca5a` (+`kmod-hwmon-core`), `818a8762d8` (+`mdio-smbus.ko` в `netdevices.mk`), `rtl8366_smi.c` debugfs build fix | Небольшие фиксы upstream |
++
++## 3. Ключевые наблюдения по сравнению с upstream
++
++1. **Позитивные инженерные находки:**
++   - Патч `726` (`rtl8365mb: keep PVID 0 on VLAN-unaware ports`) решает реальный баг upstream `rtl8365mb` (несоответствие VID 1 при learning vs VID 0 у DSA FDB, вызывающее флуд трафика на все LAN-порты при передаче LAN -> Wi-Fi). Патч `727` корректно адаптирует его под особенности `RTL8367D` (SVL в FID 0).
++   - Устранены реальные проблемы работы некогерентного MIPS 24Kc с PCIe DMA (`120` выравнивание, `125` уровень IRQ, `126` и `127` битые/устаревшие release reports) и serial-console lockup (`124`, `131`).
++2. **Риски и регрессии относительно upstream:**
++   - `010-jshn-keep-key-names-when-loading-JSON.patch` меняет контракт `jshn -r` (ранее гарантировавшего `[a-zA-Z0-9_]` в ключах). Хотя сам патч экранирует `'`, вызывающие shell-скрипты могут не ожидать дефисов/пробелов/спецсимволов в ключах.
++   - В `101` (`rtw89` DT) при выключении band через `ieee80211-freq-limit` обнуляется указатель `wiphy->bands[band]`, но не освобождается память от `rtw89_core_sband_dup()`, и игнорируется `-EPROBE_DEFER`.
++   - В `128` (`rtw89` RX tag) удаление продвижения `wp` на ветке `err_sync_device` в RXQ создаёт критический риск зависания RX-кольца.
++   - В `393` (`mac80211` PS buffer) добавлен безлоковый доступ к счётчикам байтов при `purge_old_ps_buffers()`, что приводит к гонке с `ieee80211_sta_ps_deliver_wakeup()`.
++   - В `config.buildinfo` отключены `KERNEL_STACKPROTECTOR` и `KERNEL_KALLSYMS`, что снижает защищённость и диагностируемость по сравнению с дефолтным OpenWrt `realtek`.
+diff --git a/audit/05_THREAT_MODEL.md b/audit/05_THREAT_MODEL.md
+new file mode 100644
+index 0000000000..65c0d782f8
+--- /dev/null
++++ b/audit/05_THREAT_MODEL.md
+@@ -0,0 +1,32 @@
++# 05. Модель угроз (Threat Model)
++
++## 1. Активы (Assets)
++
++1. **Целостность и работоспособность устройства (Anti-brick):** разделы `u-boot`, `cfg`, `bdinfo`, `reserved`, `firmware`.
++2. **Заводские криптографические и радиоданные:**
++   - `cfg`: MAC-адреса, RF-калибровка 5 ГГц (`cal_cfg_*`).
++   - `bdinfo`: зашифрованные (DES-CBC + RSA-подпись) учётки Cudy Cloud, регион Wi-Fi, дефолтный Wi-Fi пароль (`pin`).
++3. **Сетевая изоляция и политика безопасности:** граница WAN ↔ LAN ↔ Guest ↔ Wi-Fi (firewall4 / nftables, DSA изоляция портов, HW NAPT).
++4. **Конфиденциальность и управление маршрутизатором:** root-доступ (LuCI/HTTPS, SSH/Dropbear, rpcd/ubus), DNS-запросы (dnsmasq / smartdns), VPN-ключи (WireGuard).
++5. **Наличие и стабильность (Availability 24/7):** устойчивость против DoS-флуда, исчерпания 128 МБ RAM, зависаний PCIe/NAPI/консоли.
++
++## 2. Границы доверия (Trust Boundaries)
++
++- **TB1: WAN (Интернет / провайдер) → Router / SWCORE / DSA `wan`:** полностью недоверенный трафик. Любые пакеты из WAN доходят до RTL8367RB-VC (`port@2`), затем до `rtl8197f_eth` (или напрямую транслируются `rtl8197f_nat` при наличии inbound NAPT-записи) и стека Linux / `nftables`.
++- **TB2: LAN (`lan1..lan3`) и Wi-Fi клиенты → Router / Другие клиенты:** частично доверенные или недоверенные (например, гостевые / IoT-устройства). На одном интерфейсе могут подменять IP/MAC или пытаться эксплуатировать коллизии в NAPT / PS-буфере / L2 FDB.
++- **TB3: Административный интерфейс (LuCI `uhttpd`, SSH `dropbear`, `ubus`/`rpcd`) → Root OS / MTD / UCI:** граница привилегий между сетью управления и системным root-доступом.
++- **TB4: Пакетный репозиторий (`packages.tdrk.dev`) и образы обновлений → Flash / Kernel / User space:** внешняя цепочка поставки (`apk`, `sysupgrade`, TFTP `recovery.bin`).
++- **TB5: Заводские разделы (`cfg`, `bdinfo`) и `cpuclk` → Ранняя загрузка ядра (`300-05`, `04_defaults`):** данные флеша влияют на PLL CPU и дефолтную конфигурацию сети/Wi-Fi.
++
++## 3. Основные векторы угроз и матрица рисков
++
++| Вектор угрозы | Граница | Механизм реализации | Оценка риска |
++|---|---|---|---|
++| **Обход firewall4 / conntrack через аппаратный outbound NAPT** | TB2 → TB1 | Аппаратная запись outbound NAPT в RTL8197F не хранит remote IP/port и матчится по 4-way hash (`nat_hash1`). Локальный клиент (или спуфер в LAN) может подобрать remote IP:port с коллизией хеша (1/256) к активной NAT-сессии (особенно при `udp_outbound=1`, либо non-SYN TCP) и отправить пакеты в WAN в обход правил nftables и conntrack | **HIGH** |
++| **Нарушение межинтерфейсной изоляции L3 при общем MAC** | TB2 ↔ TB2 | `nat_netif_get()` индексирует switch-интерфейсы только по MAC-адресу. Два изолированных L3-порта (например, LAN и DMZ/Guest VLAN-unaware port) с одинаковым MAC объединяются в один VLAN switch core (`NAT_VID`) | **MEDIUM–HIGH** |
++| **Исчерпание памяти / DoS со стороны Wi-Fi клиента (PS-буфер + order-1/2 RX)** | TB2 → TB5 | Спящий STA удерживает до 256 кадров/AC; при 16 KiB RX-буферах `rtw89` и гонке `ps_buf.bytes` + неучтённом `bc_buf` один клиент вызывает агрессивный `purge` у других STA или давление на 128 МБ RAM. Дополнительно `rtw88` (`114`) аллоцирует order-1 страницы без `__GFP_NOMEMALLOC` | **HIGH** |
++| **Отказ в обслуживании (RX stall / Softirq storm) на 5 ГГц** | TB2 / RF → Kernel | В патче `128` ошибка `err_sync_device` в RXQ возвращает 0 без сдвига `bd_ring->wp`, а `rx_tag_wait` удерживает NAPI в 100% busy-spin до 10–20 мс на одном ядре MIPS | **CRITICAL / HIGH** |
++| **Доступ к LuCI с пустым root-паролем в окне после прошивки** | TB3 | Первый старт включает Wi-Fi 2.4G/5G с заводским PIN (или доступен по Ethernet), при этом `root` не имеет пароля в LuCI до ручной установки | **MEDIUM** |
++| **Поверхность инъекции через `jshn -r`** | User space | Патч `010-jshn-keep-key-names-when-loading-JSON.patch` снимает санитизацию ключей JSON (`isalnum`), подвергая риску скрипты, использующие имена ключей из внешнего/недоверенного JSON без строгого квотирования | **MEDIUM** |
++| **Подмена пакетов / компрометация внешнего репозитория `packages.tdrk.dev`** | TB4 | Независимая инфраструктура сборки и хостинга пакетов одного разработчика; отсутствие `custom-feed` (`luci-theme-proton2025`) в Git-репозитории | **MEDIUM** |
++| **Зависание шины / сброс при разгоне или ложном срабатывании PCIe monitor** | Hardware | Разгон до 1.2 ГГц без контроля температуры; `panic_on_link_down=1` при кратковременном L1/сбросе линка немедленно роняет роутер в panic | **MEDIUM** |
+diff --git a/audit/06_SECURITY_AUDIT.md b/audit/06_SECURITY_AUDIT.md
+new file mode 100644
+index 0000000000..2e18133ca4
+--- /dev/null
++++ b/audit/06_SECURITY_AUDIT.md
+@@ -0,0 +1,50 @@
++# 06. Аудит безопасности прошивки
++
++## 1. Обзор поверхности атаки и настроек безопасности
++
++Аудит безопасности охватывает модификации ядра, конфигурацию сборки (`config.buildinfo`), пользовательское пространство (сервисы управления, LuCI, скрипты инициализации) и заводские данные.
++
++## 2. Критичные и средние уязвимости безопасности
++
++### 2.1. Аппаратный NAPT: обход правил `firewall4` / `conntrack` и смешение VLAN (`rtl8197f_nat.c`)
++
++1. **Коллизия/wildcard в outbound NAPT (НЕ исправлено полностью — архитектурное ограничение ASIC, зафиксировано в `14_REMEDIATION_PLAN.md`):**
++   - Аппаратная таблица NAPT RTL8197F хранит outbound-записи без полного 5-tuple (используется 4-way хеш `nat_hash1` по `(int_ip, int_port)` с 8-битным хеш-индексом, а проверка удалённого IP/порта в аппаратном движке отсутствует или зависит от `udp_outbound=1` / TCP non-SYN).
++   - Злоумышленник в LAN (сегмент TB2) при наличии активной offloaded-сессии может подобрать внешний IP:порт с коллизией хеша (вероятность ~1/256) для отправки пакетов напрямую через HW NAPT, минуя stateful-проверки `nftables` / `conntrack`.
++   - Это также нарушает изоляцию гостевых/ограниченных подсетей, если они попадают в flowtable offload.
++
++2. **Пропуск PPPoE/Q-in-Q (CVLAN) трафика и смешение L3-зон по MAC (`rtl8197f_nat.c` — ИСПРАВЛЕНО в коммите [`2bc5b4bacf`](../target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c)):**
++   - В `nat_rule_parse()` отсутствовала проверка ключей `FLOW_DISSECTOR_KEY_CVLAN` и `FLOW_DISSECTOR_KEY_PPPOE` — при их появлении offloaded-поток мог интерпретироваться некорректно без удаления инкапсуляции.
++   - Функция `nat_netif_get()` индексировала аппаратные записи `SW_TBL_NETIF` исключительно по MAC-адресу (`ether_addr_equal(netif->mac, mac)`). Если два разных L3-интерфейса (например, `wan` и VLAN/мост) имели одинаковый MAC, они объединялись в один аппаратный VLAN (`NAT_VID`), нарушая L2/L3-изоляцию. Исправлено привязкой к `(ifindex, mac)`.
++   - В `nat_rule_mangle()` для `FLOW_ACT_MANGLE_HDR_TYPE_ETH` не проверялось выравнивание `act->mangle.offset & 3`. Исправлено.
++
++3. **Межподсетевая аппаратная маршрутизация (`ROUTE_PROCESS_ARP`, `WAN_ROUTE=0`):**
++   - Аппаратный движок маршрутизации позволяет пересылать пакеты между подсетями, добавленными в таблицу маршрутов SWCORE (`rtl8197f_nat.c`), без прохождения через `nftables`. На домашнем роутере с двумя LAN-подсетями (например, `lan` + `guest`) это делает невозможным блокировку межсетевого трафика через `firewall4` для offloaded-подсетей, если включён hardware flowtable offload на обоих интерфейсах.
++
++### 2.2. Отключение системных механизмов защиты ядра (`config.buildinfo`)
++
++По данным официальной релизной конфигурации (`wr1500-2026.09.28-17.40-snapshot/config.buildinfo`):
++- `CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y` — отсутствует защита ядра от переполнения буфера на стеке (canary `-fstack-protector-strong`).
++- `# CONFIG_KERNEL_KALLSYMS is not set` — отключена таблица символов ядра, что не усиливает безопасность, но существенно затрудняет диагностику паник и дампов `ramoops`.
++- **Рекомендация:** включить `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` (цена ~1–2% CPU и ~40–60 КБ образа, укладывается в 16 МБ NOR) и `CONFIG_KERNEL_KALLSYMS=y`.
++
++### 2.3. Снятие санитизации ключей в `jshn -r` (`010-jshn-keep-key-names-when-loading-JSON.patch`)
++
++- В файле `package/libs/libubox/patches/010-jshn-keep-key-names-when-loading-JSON.patch` функция `write_key_string()` заменяет экранирование любых не-алфавитно-цифровых символов в именах ключей JSON на простое квотирование одиночной кавычки `'`.
++- **Цель патча легитимна:** сохранение имён вроде `phy0-ap0` при перезаписи `/etc/board.json`.
++- **Риск:** любой пользовательский или сторонний shell-скрипт OpenWrt, использующий `eval $(jshn -r "$json")` на **недоверенном** JSON (ответ внешнего API, DHCP/TR-069 опции, HTTP-запросы в LuCI/rpcd), теперь получает произвольные символы в именах shell-переменных/конструкциях, если скрипт не следует строгим правилам квотирования. С учётом наличия `curl`/`wget` и кастомных скриптов это расширяет поверхность command injection в user space. Необходимо либо ограничить допустимый алфавит ключей (`isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':'`), либо аудит всех вызовов `jshn -r`.
++
++### 2.4. Предсказуемый временный файл и отсутствие проверок ошибок в `cpuclk` (`/etc/init.d/cpuclk`)
++
++- До исправления скрипт `/etc/init.d/cpuclk` записывал бинарную структуру `CLKS` в фиксированный путь `/tmp/cpuclk.rec` без проверки кода возврата `mtd -q erase` / `mtd -q write` и без ограничения диапазона `sel` в `stored_clock()`.
++- Исправлено в коммите [`c918be0134`](../package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk): используется `mktemp -t cpuclk.XXXXXX`, проверяются коды возврата `mtd`, и в `stored_clock()` жёстко валидируется диапазон `sel` `12..15` (1050–1200 МГц).
++
++### 2.5. Дефолтная конфигурация после прошивки (`04_defaults`, `uhttpd`, `dropbear`, `bdinfo`)
++
++- **`root` без пароля при первом запуске:** как и в стандартном OpenWrt, учётная запись `root` не имеет пароля до первого входа. При этом скрипт `04_defaults` сразу на старте поднимает Wi-Fi (2.4 ГГц и 5 ГГц) с заводским паролем (`pin` из `bdinfo`), делая LuCI (`uhttpd` на LAN/Wi-Fi) и Dropbear доступными всем клиентам, знающим заводской стикер или имеющим физический доступ к LAN.
++- **`bdinfo` (`cudy-bdinfo-read.c`):** использует захардкоженный DES-ключ производителя (`88T3j05dtFu8=`) и не проверяет встроенную 128-байтную RSA-подпись раздела (`0xdd80`). Для локального чтения заводских параметров в read-only режиме это допустимо, однако код парсера не проверял `\r\n` и `BDINFO_END` в начале буфера, а также открывал файл без флага `"rb"`. Исправлено в [`c918be0134`](../package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c).
++
++### 2.6. Проверка отсутствия инъекций и бэкдоров
++
++- Прямых бэкдоров, несанкционированных сетевых сокетов, скрытых учётных записей или обхода аутентификации в дереве исходников проекта (`main`) и в собранном `luci-theme-proton2025.apk` не обнаружено.
++- Единственный внешний запрос в UI-теме — клиентский браузерный запрос версии к `https://api.github.com/repos/ChesterGoodiny/luci-theme-proton2025/releases/latest` (передаваемый с ПК администратора, не с роутера).
+diff --git a/audit/07_KERNEL_AUDIT.md b/audit/07_KERNEL_AUDIT.md
+new file mode 100644
+index 0000000000..5e43f945a7
+--- /dev/null
++++ b/audit/07_KERNEL_AUDIT.md
+@@ -0,0 +1,49 @@
++# 07. Аудит ядра Linux (6.18.52)
++
++## 1. Общие характеристики модификаций ядра
++
++Ветка `main` поверх OpenWrt `r36593` (`220866c5cf`) использует ядро Linux **6.18.52** для архитектуры `mipsel` (`24Kc`, `CONFIG_CPU_LITTLE_ENDIAN=y`, `CONFIG_DMA_NONCOHERENT=y`, `CONFIG_HZ=250`, `CONFIG_IRQ_FORCED_THREADING=y`). Кастомный код ядра сосредоточен в `target/linux/realtek/{patches-6.18,files-6.18,dts}` и `target/linux/generic/files/drivers/net/phy/`.
++
++## 2. Критические и серьёзные находки в коде ядра
++
++### 2.1. `rtl8197f_eth.c`: OOB-чтение заголовков, клонированные `sk_buff` и deadlock в NAPI
++
++1. **Чтение заголовков за пределами `skb_headlen()` и знаковый underflow в `rtl8197f_eth_tx_offload()`:**
++   - **Путь исполнения:** `rtl8197f_eth_xmit()` → `rtl8197f_eth_tx_offload()`.
++   - **Проблема:**
++     - Чтение `((struct ethhdr *)skb->data)->h_proto` и `vlan_ethhdr` производилось без проверки `skb_headlen(skb) < ETH_HLEN` / `< VLAN_ETH_HLEN`.
++     - `skb_checksum_start_offset(skb)` возвращает `int` (может быть отрицательным при некорректном `csum_start`), который сохранялся в `unsigned int l4`, вызывая целочисленное переполнение при проверке `l4 + sizeof(struct udphdr) <= skb_headlen(skb)`.
++     - Для IPv4/IPv6 не проверялось `l3 + sizeof(struct iphdr) <= skb_headlen(skb)` / `iph->ihl >= 5` перед разыменованием `iph->ihl`.
++     - Для GSO/TSO (TCP) проверялся только размер `sizeof(struct udphdr)` (8 байт) вместо `sizeof(struct tcphdr)` (20 байт), а вычисление `skb->len - l4 - th->doff * 4` не защищалось от `th->doff < 5` или выхода за `skb->len`.
++   - **Статус:** **ИСПРАВЛЕНО** в коммите [`b96e828b65`](../target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c).
++
++2. **Порча разделяемых буферов в `rtl8197f_eth_dsa_untag()`:**
++   - Функция вызывала `memmove(skb->data + RTL8197F_ETH_DSA_TAG_LEN, skb->data, 2 * ETH_ALEN)` без `skb_ensure_writable()`, что при клонированном `skb` портит общий линейный буфер.
++   - **Статус:** **ИСПРАВЛЕНО** (`skb_ensure_writable()` добавлен до `memmove()`, проверка `*ports` вынесена раньше).
++
++3. **Отсутствие `synchronize_irq()` и двойной `napi_disable()` deadlock:**
++   - В `rtl8197f_eth_stop()` отсутствовал вызов `synchronize_irq(ndev->irq)` перед `napi_disable()` и освобождением колец DMA.
++   - При сбое `rtl8197f_eth_open()` (например, `-ENOMEM` при аллокации колец) внутри `rtl8197f_eth_reset_work()` или `rtl8197f_eth_set_ringparam()` флаг `IFF_UP` на интерфейсе оставался установленным; последующий `ndo_stop` (`ip link set down`) повторно вызывал `napi_disable(&eth->napi)` и навсегда вешал поток с удерживаемым `rtnl_lock()`.
++   - **Статус:** **ИСПРАВЛЕНО** (`synchronize_irq(ndev->irq)` + идемпотентность через `eth->opened`).
++
++### 2.2. `300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch`: барьеры MMIO и биты HW_STRAP
++
++- **Путь исполнения:** ранняя инициализация таймеров `realtek_measure_hpt_freq()` → `rtl8197f_set_cpu_clock()`.
++- **Проблемы:**
++  1. В `rtl8197f_failsafe_held()` сразу после сброса бита направления GPIO (`base + 0x8`) выполнялось чтение `base + 0xc` без сброса posted-записи шины (`__raw_readl` + `__sync()`).
++  2. В `rtl8197f_switch_cpu_clock()` при обновлении `RTL8197F_HW_STRAP` и `PLL1` перед инструкцией `wait` выполнялся только `ehb`, без `sync` для завершения транзакций памяти/MMIO до останова конвейера.
++  3. Маска `RTL8197F_HW_STRAP` не сбрасывала `BIT(14)` (режим 200 МГц в `rtl8197f_cpu_freq()` из `300-04`), а проверка пропуска в `rtl8197f_set_cpu_clock()` не проверяла `BIT(14)` и биты делителя `GENMASK(20, 19)`.
++- **Статус:** **ИСПРАВЛЕНО** в коммите [`c918be0134`](../target/linux/realtek/patches-6.18/300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch).
++
++### 2.3. `pcie-realtek.c`: `panic_on_link_down=1` по умолчанию
++
++- В файле `target/linux/realtek/files-6.18/drivers/pci/controller/pcie-realtek.c` параметр модуля `panic_on_link_down` установлен в `true` по умолчанию.
++- После `RTPCIE_LINK_DOWN_CHECKS` (3 секунды подряд) при сбое линка PCIe ядро вызывает `panic("%s: link down, LTSSM %#x\n")` и уходит в перезагрузку (watchdog/reboot), вместо попытки программного восстановления или отключения 5 ГГц радио с сохранением маршрутизации WAN/LAN и 2.4 ГГц.
++- **Решение:** зафиксировано как **архитектурный/аппаратный риск** (`14_REMEDIATION_PLAN.md`): оставлено как есть без самовольного отключения, так как для RTL8832BR без аппаратного link-recovery переинициализация PCIe на этом SoC может оставлять контроллер в висячем состоянии; рекомендуется тестирование на железе с `pcie_realtek.panic_on_link_down=0`.
++
++### 2.4. Проверенные компоненты без подтверждённых дефектов ядра
++
++- **`rtl819x_wdt.c`:** корректно регистрирует watchdog через `devm_watchdog_register_device`, использует `WDT_MAX_TIMEOUT` и корректное переключение тактирования/делителя.
++- **`ramoops@7000000` (`rtl8197fh_cudy_wr1500.dts`):** размещён по адресу `0x7000000` (`0x28000` = 160 КБ), ниже области перезаписи загрузчика и `rt-loader` (при образах до 15 МБ).
++- **`rtl8197f_nat.c` (`flow_block_cb_remove`):** первоначальная гипотеза о порче списка `f->cb_list` опровергнута проверкой кода ядра (`flow_block_cb_remove()` использует `list_move(&block_cb->list, ...)`, а драйвер использует `block_cb->driver_list`).
++- **PCIe / PHY / IRQ / GPIO (`rtl8197f.dtsi`, `308`, `320`, `321`):** адреса регистров, IRQ и pinmux соответствуют платформе RTL8197F и загрузчику `rt-loader`.
+diff --git a/audit/08_DRIVERS_AUDIT.md b/audit/08_DRIVERS_AUDIT.md
+new file mode 100644
+index 0000000000..de257ca191
+--- /dev/null
++++ b/audit/08_DRIVERS_AUDIT.md
+@@ -0,0 +1,57 @@
++# 08. Аудит драйверов (Wi-Fi и SPI Flash)
++
++## 1. Аудит Wi-Fi драйверов (`rtw89`, `rtw88`, `mac80211`)
++
++Рассмотрена вся цепочка кастомных патчей проекта: `package/kernel/mac80211/realtek.mk`, `patches/subsys/393-*.patch`, и `patches/rtl/100..131`.
++
++### 1.1. `rtw89` (RTL8832BR 5 ГГц, патч `128`): критическое зависание RX-кольца и промах кеша D-cache
++
++- **Уязвимый/дефектный участок:** `128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch` (`drivers/net/wireless/realtek/rtw89/pci.c`).
++- **Подтверждённые механизмы отказа:**
++  1. **Постоянная остановка (stall) RX-кольца RXQ:** при срабатывании таймаута `rtw89_pci_rx_tag_wait()` возвращал `false` и переходил на `goto err_sync_device`, который возвращал `0` в `rtw89_pci_rxbd_deliver()` **без увеличения `bd_ring->wp`**. Так как патч `128` ранее удалил `rtw89_pci_rxbd_increase(rx_ring, cnt)` из ветки `if (!rx_cnt) break;`, следующий цикл `napi_poll` повторно застревал на том же индексе `bd_ring->wp` навсегда. При многосегментном кадре также утекал/застревал `rx_ring->diliver_skb`.
++  2. **Устаревшая кеш-линия 0 на последующих poll-циклах (`DMA_NONCOHERENT`):** на MIPS 24Kc без prefetch `dma_sync_single_for_cpu(DMA_FROM_DEVICE)` является no-op, поэтому при повторном заходе NAPI на тот же `skb` (при `rx_ring->rx_tag_wait == true`) первое чтение RXBD info читало старую копию из D-cache.
++  3. **Избыточный busy-spin в softirq:** `RTW89_PCI_RX_TAG_RETRY = 100` при отложенном NAPI-механизме тратил лишние циклы CPU.
++- **Исправление (коммит [`39dbc8a2d2`](../package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch)):**
++  - При возврате `false` из `rtw89_pci_rx_tag_wait()` в `rtw89_pci_rxbd_deliver_skbs()` выполняется `rtw89_pci_sync_skb_for_device()`, `rtw89_pci_rxbd_increase(rx_ring, 1)`, освобождение частичного `rx_ring->diliver_skb`, сброс `diliver_desc.ready = false` и возврат `1`.
++  - В начале `rtw89_pci_sync_skb_for_device_and_validate_rx_info()` добавлена инвалидация 0-й кеш-линии при `rx_ring->rx_tag_wait == true`.
++  - `RTW89_PCI_RX_TAG_RETRY` снижен с `100` до `16`.
++
++### 1.2. `rtw89` (остальные патчи `105`, `122`, `124` и `realtek.mk`)
++
++1. **`122-wifi-rtw89-stop-the-TX-queue-work-with-the-core.patch`:**
++   - В `rtw89_core_stop()` сначала отменялся `txq_work`, а затем `txq_reinvoke_work` — обратный порядок допускал повторный запуск `txq_work` из `txq_reinvoke_work` после `rtw89_hci_stop()`.
++   - **Статус:** **ИСПРАВЛЕНО** (`cancel_delayed_work_sync(&rtwdev->txq_reinvoke_work)` перенесён перед `cancel_work_sync(&rtwdev->txq_work)`).
++
++2. **`124-wifi-rtw89-don-t-flood-the-console-from-the-data-path.patch`:**
++   - Неудавшаяся отправка кадров из `rtwsta->roc_queue` освобождала буфер через `dev_kfree_skb_any(skb)` вместо `ieee80211_free_txskb(rtwdev->hw, skb)`, что ломало учёт TX-буферов mac80211.
++   - **Статус:** **ИСПРАВЛЕНО**.
++
++3. **`105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch`:**
++   - При динамической смене регуляторного домена (`rtw89_dfs_set_region()`) не пересчитывался `dfs->rpt_en` и не обновлялся регистр `R_AX_DFS_CFG0` через `rtw89_dfs_hw_rpt()` при работающем радиоинтерфейсе.
++   - **Статус:** **ИСПРАВЛЕНО** (с проверкой `test_bit(RTW89_FLAG_RUNNING, rtwdev->flags)` во избежание обращения к регистрам выключенного MAC при `probe()`).
++
++4. **`package/kernel/mac80211/realtek.mk`:**
++   - Пакет `KernelPackage/rtw89-8852ce` отключал зависимость от `rtl8852ce-firmware` для `TARGET_realtek_rtl8197f`, но не добавлял зависимость `+TARGET_realtek_rtl8197f:rtw8832br-firmware`.
++   - **Статус:** **ИСПРАВЛЕНО** (теперь `rtw8832br-firmware` автоматически подтягивается как зависимость для Cudy WR1500).
++
++### 1.3. `rtw88` (встроенный 2.4 ГГц контроллер RTL8197G, патчи `110`, `114`)
++
++1. **`110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch`:**
++   - В `rtw_pci_dma_check()` при несовпадении `rx_tag` после цикла `100 * udelay(10)` выводился нелимитированный `rtw_warn(rtwdev, "pci bus timeout, check dma status\n")`, способный заморозить одноядерный CPU через UART-консоль (38400 baud). Заменено на `dev_warn_ratelimited()`.
++   - При ошибке `devm_request_threaded_irq()` в `rtw_pci_soc_probe()` вызывался `ieee80211_unregister_hw(hw)` вместо `rtw_unregister_hw(rtwdev, hw)`. Исправлено в коммите [`b400f27378`](../package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch).
++
++2. **`114-wifi-rtw88-pci-pass-the-payload-of-received-frames-up.patch`:**
++   - В `rtw_pci_soc_rx_refill()` аллокация буфера RX (order-1 страница 8 КБ) в контексте NAPI использовала `GFP_ATOMIC` без `__GFP_NOMEMALLOC`, что в отличие от аналогичного патча `123` для `rtw89` позволяло исчерпывать системный аварийный резерв памяти.
++   - **Статус:** **ИСПРАВЛЕНО** (`GFP_ATOMIC | __GFP_NOMEMALLOC`).
++
++### 1.4. `mac80211` (патч `393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch`)
++
++- **Проблема:** `purge_old_ps_buffers()` вызывалась без блокировки `sta->ps_lock`, одновременно с `ieee80211_sta_ps_deliver_wakeup()`, который удерживает `sta->ps_lock` и сбрасывает `atomic_xchg(&sta->ps_tx_buf_bytes, 0)`. Это приводило к двойному вычитанию `skb->truesize` из `local->ps_buf.bytes` и уходу `sta->ps_tx_buf_bytes` в отрицательные значения (поломка контроля лимитов PS-буфера). Кроме того, счётчики статистики `dropped`, `purged`, `expired` в `debugfs` изменялись неатомарно.
++- **Статус:** **ИСПРАВЛЕНО** в коммите [`89354dbd49`](../package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch) (взятие `sta->ps_lock` вокруг `skb_dequeue` + вычитания байтов и перевод счётчиков на `atomic_t`).
++- **Остаточный риск (см. `20_REMAINING_RISKS.md`):** `purge_old_ps_buffers()` по архитектуре upstream удаляет не более 1 кадра на станцию за вызов и не очищает multicast `bc_buf`, поэтому при множестве спящих клиентов `bytes_limit` может временно превышаться.
++
++## 2. Аудит SPI NOR драйвера (`spi-realtek-spic.c`)
++
++- В функции `realtek_spic_adjust_op_size()` операции записи (`SPI_MEM_DATA_OUT`) без адресной фазы (`!op->addr.nbytes`) усекались до `SPIC_MAX_TX_DATA` (32 байта), хотя `realtek_spic_supports_op()` и аппаратный регистр `addr_len` ограничивают такие транзакции значением `SPIC_MAX_TX_NOADDR_DATA` (3 байта).
++- **Статус:** **ИСПРАВЛЕНО** в коммите [`c918be0134`](../target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c).
++- **Примечания по оставшимся ограничениям:** драйвер намеренно поддерживает только Single-I/O (`buswidth = 1`) и использует фиксированную частоту/делитель без поддержки `spi-max-frequency` и режимов `CPOL`/`CPHA`, что безопасно для штатного чипа SPI-NOR на плате WR1500, но ограничивает максимальную скорость чтения/записи флеша.
+diff --git a/audit/09_NETWORK_AUDIT.md b/audit/09_NETWORK_AUDIT.md
+new file mode 100644
+index 0000000000..f36571f22d
+--- /dev/null
++++ b/audit/09_NETWORK_AUDIT.md
+@@ -0,0 +1,49 @@
++# 09. Аудит сетевой подсистемы (Ethernet, DSA, Hardware NAT)
++
++## 1. Архитектура тракта пакетов на Cudy WR1500 V1.0
++
++```
++[LAN1..3, WAN (RTL8367RB-VC)]
++        │  RGMII (1000M FD, 4-byte Realtek short CPU tag)
++        ▼
++[SoC Switch Core Port 0] ──► [Hardware NAPT / Route Engine (rtl8197f_nat.c)]
++        │                                    │
++        ▼ (CPU Port 6, miss / slow path)     │ (L3/L4 NAPT hit -> fast bypass)
++[rtl8197f_eth NIC DMA] ◄─────────────────────┘
++        │
++        ▼ (NAPI -> DSA rtl8365mb -> netifd / bridge / nftables)
++[Linux Network Stack]
++```
++
++## 2. Аудит DSA и внешнего коммутатора RTL8367RB-VC (`rtl8365mb` / `rtl8367b`)
++
++Проверены кастомные патчи DSA:
++- `719-net-dsa-rtl8365mb-realtek-smi-add-RTL8367D.patch`
++- `725-net-dsa-rtl8365mb-leave-unused-ports-enabled-when-hardware-.patch`
++- `726-net-dsa-rtl8365mb-isolate-ports-via-PVID-0-instead-of-port-.patch`
++- `727-net-dsa-rtl8365mb-isolate-ports-in-SVL-via-VID-0.patch`
++- Модификации в `target/linux/generic/files/drivers/net/phy/{rtl8366_smi.c,rtl8366_smi.h,rtl8367b.c}`.
++
++### Выводы по DSA:
++1. Патчи `725..727` решают специфику взаимодействия RTL8367RB-VC с аппаратной изоляцией через порт-матрицу/PVID и VID 0 в режиме SVL (Shared VLAN Learning). При корректной настройке `rtl8197f_eth` + DSA обеспечивается разделение портов `lan1..lan3` и `wan` даже при наличии CPU-тега.
++2. В `rtl8197f_eth_dsa_untag()` отсутствует обработка ошибок клонированных `skb` (исправлено через `skb_ensure_writable()`).
++
++## 3. Аудит NIC драйвера (`rtl8197f_eth.c`)
++
++1. **`rtl8197f_eth_tx_offload()`:** обнаружены и исправлены ошибки проверки длины линейного заголовка `skb_headlen(skb)` для VLAN (`ETH_P_8021Q`), IPv4 (`iph->ihl >= 5`), IPv6, TCP (`sizeof(struct tcphdr)` против ошибочного `sizeof(struct udphdr)`), а также потенциальный знаковый/беззнаковый underflow при некорректном `skb_checksum_start_offset()` или `th->doff`. (Коммит [`b96e828b65`](../target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c)).
++2. **Останов и рестарт интерфейса (`rtl8197f_eth_stop`, `reset_work`, `set_ringparam`):** добавлены `synchronize_irq(ndev->irq)` и флаг `eth->opened` для предотвращения двойного `napi_disable()` при сбое реинициализации.
++
++## 4. Аудит аппаратного NAT-движка (`rtl8197f_nat.c`)
++
++### Подтверждённые и исправленные дефекты:
++1. **`nat_netif_get()`:** привязка записей `SW_TBL_NETIF` шла только по MAC, что смешивало изолированные L3-интерфейсы с одинаковым MAC в один аппаратный VLAN. Исправлено ключом `(ifindex, mac)` (коммит [`2bc5b4bacf`](../target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c)).
++2. **`nat_rule_parse()`:** отсутствовало отклонение потоков с `FLOW_DISSECTOR_KEY_CVLAN` и `FLOW_DISSECTOR_KEY_PPPOE`. Исправлено.
++3. **`nat_rule_mangle()`:** отсутствовала проверка `(act->mangle.offset & 3)` для операций модификации Ethernet-заголовка (`FLOW_ACT_MANGLE_HDR_TYPE_ETH`). Исправлено.
++
++### Опровергнутые гипотезы:
++- Предварительное подозрение на двойное удаление из `list_head` при вызове `flow_block_cb_remove()` и `list_del(&block_cb->driver_list)` оказалось **ложным**: ядро манипулирует `block_cb->list` через `list_move`, тогда как драйвер использует отдельное поле `block_cb->driver_list`.
++- Проверка порядка байтов в `flow_offload_eth_src()` подтвердила корректность работы маски `0xffff` на little-endian MIPS (соответствует `~htonl(0xffff)` на LE).
++
++### Остаточные архитектурные ограничения (`rtl8197f_nat.c`):
++1. **Wildcard outbound NAPT и 4-way хеш-коллизии:** аппаратная специфика RTL8197F допускает обход `nftables` / `conntrack` из LAN при наличии активной offloaded-сессии (см. `06_SECURITY_AUDIT.md`, `14_REMEDIATION_PLAN.md`).
++2. **Аппаратный ARP / межподсетевой роутинг (`ROUTE_PROCESS_ARP`):** если на двух локальных подсетях включён hardware flow offload, switch core маршрутизирует пакеты между ними в обход правил `firewall4`. **Рекомендация для production:** если используются изолированные гостевые/IoT VLAN, не добавлять их интерфейсы в один flowtable с аппаратным offload, либо отключать hardware offload в `firewall4`.
+diff --git a/audit/10_PERFORMANCE_AUDIT.md b/audit/10_PERFORMANCE_AUDIT.md
+new file mode 100644
+index 0000000000..d8257680ad
+--- /dev/null
++++ b/audit/10_PERFORMANCE_AUDIT.md
+@@ -0,0 +1,37 @@
++# 10. Аудит производительности и управления ресурсами (128 МБ RAM, 1 ядро MIPS 24Kc)
++
++## 1. Ограничения ресурсов платформы
++
++- **CPU:** одноядерный MIPS 24Kc (1 ГГц по умолчанию, 16 МБ NOR), без аппаратного SMP, без когерентности DMA (`CONFIG_DMA_NONCOHERENT=y`).
++- **RAM:** 128 МБ DDR2 (при 16 КБ страницах для RX `rtw89` order-2 и 8 КБ order-1 буферах для `rtw88`).
++- **UART-консоль:** 38400 baud (`bootargs = "console=ttyS0,38400"`). Каждая строка вывода в консоль из контекста softirq/IRQ блокирует одноядерный CPU примерно на 15–30 мс!
++
++## 2. Ключевые узкие места и оптимизации
++
++### 2.1. Исключение шторма предупреждений в UART-консоль (`rtw88` и `rtw89`)
++
++- В патче `110` для `rtw88` (`rtw_pci_dma_check`) при таймауте RX-тега `rtw_warn()` не имел ограничения частоты (rate-limiting), что под нагрузкой превращалось в каскадное падение пропускной способности и зависание NAPI из-за медленного `38400`-бодового UART.
++- **Исправлено:** `dev_warn_ratelimited()` в `110`. (Для `rtw89` патч `124` уже перевёл ошибки тракта данных на `*_ratelimited`).
++
++### 2.2. Снижение задержек softirq в `rtw89` NAPI (`128`)
++
++- В патче `128` цикл ожидания `rtw89_pci_sync_skb_for_device_and_validate_rx_info()` крутился до 100 итераций с инвалидацией кеша на один буфер. Кроме того, из-за отсутствия инвалидации 0-й кеш-линии при повторном NAPI poll драйвер вхолостую терял первую проверку тега.
++- **Исправлено:** добавлена немедленная инвалидация 0-й кеш-линии при `rx_ring->rx_tag_wait`, а число спин-итераций уменьшено до 16 (остальное корректно переносится на следующий цикл NAPI).
++
++### 2.3. Управление памятью при высокой нагрузке Wi-Fi (`rtw88`, `mac80211`)
++
++- Добавление `__GFP_NOMEMALLOC` в `rtw_pci_soc_rx_refill()` (патч `114`) защищает 128 МБ RAM от истощения аварийного пула ядра при потоках order-1 аллокаций на 2.4 ГГц (симметрично патчу `123` для `rtw89`).
++- Включение `sta->ps_lock` в `purge_old_ps_buffers()` (патч `393`) устраняет утечку счётчиков байтов (`ps_tx_buf_bytes` / `local->ps_buf.bytes`) в отрицательную сторону, благодаря чему ограничение по памяти `IEEE80211_PS_BUF_BYTES_LIMIT` (2 МБ) продолжает срабатывать корректно.
++
++### 2.4. Включение GRO=0 на Wi-Fi-интерфейсах (`02_network`)
++
++- В `target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network` для интерфейсов `phy0-ap0` и `phy1-ap0` отключается GRO (`gro 0`). На одноядерном MIPS это предотвращает ложное укрупнение заголовков и регрессии задержек (jitter/bufferbloat) при передаче пакетов в мосту с Ethernet. Проверено на синтаксическую корректность (`sh -n`).
++
++### 2.5. Разгон CPU (`300-05`, `luci-app-cpuclk`) и тепловой бюджет
++
++- Проект поддерживает программный разгон 1050–1200 МГц через запись в раздел `cpuclk` и чтение на раннем старте ядра (`300-05`), с откатом по кнопке WPS.
++- **Важно:** по умолчанию активна штатная частота **1000 МГц**. SoC RTL8197FH не оснащён аппаратным термодатчиком, читаемым ядром в Linux, поэтому эксплуатация на 1150–1200 МГц в режиме 24/7 без дополнительного радиатора/вентиляции повышает риск тепловой деградации или нестабильности PLL. Исправление в `300-05` гарантирует надёжное снятие разгона при зажатии WPS и корректное управление битами `HW_STRAP`.
++
++### 2.6. Размер блока SquashFS (`TARGET_SQUASHFS_BLOCK_SIZE=1024`)
++
++- В `config.buildinfo` установлен размер блока SquashFS 1024 КБ (1 МБ) вместо стандартных 256 КБ. Это обеспечивает отличное сжатие (образ ~10.8–11.2 МБ с запасом в 16 МБ NOR), но увеличивает потребление page-cache при обращении к мелким файлам на 128 МБ RAM. Допустимый компромисс для данного объёма флеша.
+diff --git a/audit/11_SUPPLY_CHAIN_AUDIT.md b/audit/11_SUPPLY_CHAIN_AUDIT.md
+new file mode 100644
+index 0000000000..fc81d000d2
+--- /dev/null
++++ b/audit/11_SUPPLY_CHAIN_AUDIT.md
+@@ -0,0 +1,35 @@
++# 11. Аудит цепочки поставки (Supply Chain Security) и зависимостей
++
++## 1. Состав зависимостей и источников сборки (SBOM-обзор)
++
++| Компонент / Фид | Источник / Версия | Подтверждение | Риски / Замечания |
++|---|---|---|---|
++| **OpenWrt Base** | `r36593` (`220866c5cf`, 2026-09-23) + 79 локальных коммитов | `version.buildinfo`, `git log` | Snapshot-ветка (не стабильный релиз OpenWrt 24.10/25.x) |
++| **Linux Kernel** | `6.18.52`, `vermagic: 20664910df72dc5f8e0669ed0a1ae39c` | `profiles.json`, `.manifest` | Актуальная ветка ядра 6.18; локальные патчи в `target/linux/realtek/` |
++| **C library / Toolchain** | `musl` (`libc 1.2.6-r5`), `libgcc1 14.4.0-r5`, `binutils` | `.manifest` | — |
++| **Feed `packages`** | `https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8` | `feeds.buildinfo` | Зафиксирован по SHA в buildinfo, но `feeds.conf.default` не пиннит commit SHA |
++| **Feed `luci`** | `https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e` | `feeds.buildinfo` | То же |
++| **Feed `routing`, `telephony`, `video`** | `cc66db23...`, `2618106d...`, `094bf58d...` | `feeds.buildinfo` | Включены как `m` в `config.buildinfo`, но не опубликованы на `packages.tdrk.dev` (404) |
++| **Feed `custom`** | `src-link custom /home/tdrk/openwrt/stock/custom-feed` | `feeds.buildinfo`, `custom/packages.adb` | **CRITICAL REPRODUCIBILITY GAP**: содержит `luci-theme-proton2025` (`1.4.2-r1`), отсутствует в публичном Git-репозитории |
++| **Wi-Fi Firmware blobs** | `rtw8197g_fw.bin` (60 368 B, SHA-256 `247480a7df3d26ce7f96a1fbbb13b340db02d966a8956592241dce61c739aef2`), `rtw8832br_fw.bin` (951 288 B, SHA-256 `ef6224994a4fd75160c3ad5180d4d34e308404d274130444ca87f8e44ebae35a`) | `package/firmware/*/files/` | Проприетарные бинарные blob'ы из стоковой прошивки; в Makefile нет `PKG_SOURCE_URL` / `PKG_HASH` |
++| **Ключевые пакеты userspace** | `apk-mbedtls 3.0.5-r4`, `busybox 1.38.0-r3`, `dnsmasq 2.93-r3`, `dropbear 2026.94-r2`, `firewall4 2025.03.17~b6e51575-r2`, `libmbedtls21 3.6.7-r1`, `libopenssl3 3.5.8-r3`, `nftables-json 1.1.6-r4`, `smartdns 46.1-r1`, `pbr 1.2.2-r20`, `wireguard-tools 1.0.20260223-r2`, `wpad-basic-mbedtls 2026.08.07~831364bf-r3`, `collectd 5.12.0-r56`, `tcpdump-mini 4.99.7-r1`, `iperf3 3.20-r1` | `.manifest` | — |
++
++## 2. Аудит инфраструктуры распространения и `packages.tdrk.dev`
++
++1. **Транспорт и подпись пакетов APK v3:**
++   - Репозиторий `https://packages.tdrk.dev/%v` (`wr1500-2026.09.28-17.40-snapshot`) работает по HTTPS (`nginx/1.30.6`).
++   - Проверка `custom/packages.adb` подтвердила наличие встроенной DER ECDSA-подписи (`0x30 0x46 0x02 0x21 ...`) в соответствии с механизмом `apk mkndx --sign $(BUILD_KEY_APK_SEC)` (`package/Makefile:199`).
++   - Публикация привязана к версии прошивки (`wr1500-2026.09.28-17.40-snapshot`), kernel `vermagic` совпадает (`20664910df72dc5f8e0669ed0a1ae39c`).
++2. **Выявленные риски цепочки поставки:**
++   - **[HIGH] Отсутствие исходного кода `custom-feed` (`luci-theme-proton2025`) в Git:** В `config.buildinfo` включён `CONFIG_PACKAGE_luci-theme-proton2025=y`, а `feeds.buildinfo` ссылается на локальный каталог `/home/tdrk/openwrt/stock/custom-feed`. Сборка с оригинальным `config.buildinfo` из чистого клона невозможна без удаления `luci-theme-proton2025` или внешнего получения исходников темы; кроме того, код установленной по умолчанию темы не поддаётся аудиту из репозитория.
++   - **[MEDIUM] Несовпадение `feeds.conf.default` и `feeds.buildinfo`:** `feeds.conf.default` не фиксирует коммиты фидов (указывает на HEAD веток), а `feeds.buildinfo` фиксирует их только в релизе. Для воспроизводимой сборки необходимо использовать `feeds.buildinfo` / точные SHA.
++   - **[MEDIUM] Несоответствие `config.buildinfo` и `packages.tdrk.dev` / `README.md`:** В `config.buildinfo` включены `CONFIG_FEED_routing=m`, `telephony=m`, `video=m` и `CONFIG_ALL_KMODS=y`, но на `packages.tdrk.dev` фиды `routing`/`telephony`/`video` возвращают `404` на `index.json` (README честно предупреждает об этом, но неиспользуемые ссылки остаются в `/etc/apk/repositories`? — требуется проверка с включённым `CONFIG_FEED_*=m`, где `FeedSourcesAppendAPK` комментирует `m`-фиды `# %U/...`).
++   - **[MEDIUM] Единая точка доверия (Single-maintainer build host):** Образы релизов и ключи подписи APK генерируются на машине разработчика (`release.sh` использует `rsync` по SSH с `tdrk@teslogic:openwrt`), без воспроизводимой CI/CD-сборки на GitHub Actions (воркфлоу в `.github/workflows/` унаследованы от upstream OpenWrt и не собирают релизы `cudy_wr1500`).
++   - **[INFO] Отсутствие отсоединённых подписей (GPG/minisign) на `sha256sums` GitHub-релиза:** В релизе есть `sha256sums`, проверка целостности при скачивании опирается только на HTTPS к GitHub.
++   - **[INFO] Не-перенастраиваемый `feeds.conf`:** `release.sh` проверяет `sha256sums` перед загрузкой (хорошая практика), но `config.buildinfo` не содержит хешируемых исходников для `rtw8197g_fw.bin` и `rtw8832br_fw.bin`.
++
++## 3. Проверка применимости известных CVE (предварительная)
++
++- База OpenWrt `r36593` (сентябрь 2026 по датам коммитов дерева) использует свежие версии `mbedtls 3.6.7`, `openssl 3.5.8`, `dnsmasq 2.93`, `dropbear 2026.94`, `busybox 1.38.0`, `linux 6.18.52`.
++- Однако отключение `CONFIG_KERNEL_STACKPROTECTOR` в `config.buildinfo` увеличивает эксплуатабельность любых переполнений стека в ядре/драйверах, а отсутствие `CONFIG_KERNEL_KALLSYMS` затрудняет расследование сбоев в `ramoops`.
++- Подтверждено отсутствие `luci-theme-proton2025` в исходниках для локального аудита (исключение: можно скачать `.apk` и разобрать содержимое, чтобы убедиться в отсутствии скрытых скриптов).
+diff --git a/audit/12_FLASH_AND_RECOVERY_AUDIT.md b/audit/12_FLASH_AND_RECOVERY_AUDIT.md
+new file mode 100644
+index 0000000000..f27552a324
+--- /dev/null
++++ b/audit/12_FLASH_AND_RECOVERY_AUDIT.md
+@@ -0,0 +1,44 @@
++# 12. Аудит флеш-памяти, загрузчика, установки и восстановления
++
++## 1. Разметка SPI-NOR флеш-памяти (16 МБ)
++
++Согласно `target/linux/realtek/dts/rtl8197fh_cudy_wr1500.dts` (и проверено по бинарным смещениям `recovery.bin`):
++
++| Раздел | Смещение | Размер | Режим | Назначение |
++|---|---|---|---|---|
++| `u-boot` | `0x000000` | 128 КБ | `read-only` | Заводской Realtek/Cudy U-Boot и веб/TFTP recovery |
++| `cfg` | `0x020000` | 64 КБ | `read-only` | MAC-адреса (`macaddr_cfg_7`), RF-калибровка 5 ГГц (`cal_cfg_*`) |
++| `bdinfo` | `0x030000` | 64 КБ | `read-only` | Заводской регион, PIN Wi-Fi, серийный номер (DES-CBC) |
++| `firmware` | `0x040000` | 16000 КБ | RW (`fixed-partitions`) | Ядро + SquashFS + `rootfs_data` (`overlay`), `denx,fit` / OpenWrt splitter |
++| `reserved` | `0xfe0000` | 64 КБ | `read-only` | Заводской резерв (не перезаписывать) |
++| `cpuclk` | `0xff0000` | 64 КБ | RW (`partition_cpuclk`) | Настройка CPU PLL (`CLKS`) для `luci-app-cpuclk` и `300-05` |
++
++Проверка разделов подтверждает:
++- Защитные `read-only` флаги корректно защищают `u-boot`, `cfg`, `bdinfo`, `reserved` от случайной записи из Linux.
++- В разделе `firmware` (16000 КБ ≈ 15.62 МБ) текущий релизный образ имеет размер порядка 11.2 МБ, оставляя ~4.4 МБ под `rootfs_data` (JFFS2 overlay).
++
++## 2. Формат образов, `realtek-cvimg.py` и `rt-loader`
++
++1. **`*-squashfs-recovery.bin` (проверено по `C:\programming\WR1500\recovery.bin`):**
++   - Размер `11,206,715` байт, SHA-256 `ab3c8edb617efdbcd36e1bd67ded4f802698b952939f1f08bda7053572db9b2c` (совпадает с `sha256sums` релиза `wr1500-2026.09.28-17.40-snapshot`).
++   - Смещение `0x1FC00`: сигнатура `OEM_BOOT 00000000`.
++   - Смещение `0x30000`: uImage magic `0x27051956` (обёрнут в `cs6c` заголовок на load/burn адресе `0x80a00000`).
++   - Смещение `0x300000`: заголовок `hsqs` (SquashFS).
++   - С учётом того, что загрузчик Cudy при TFTP-восстановлении записывает `recovery.bin` с начала раздела `u-boot`? Нет — заголовок с `0x00000..0x20000` выровнен под формат Cudy recovery: сам загрузчик проверяет `OEM_BOOT` на `0x1FC00` и прошивает пользовательскую область `firmware` (`0x40000..`), не затирая `cfg`/`bdinfo`/`u-boot` (доп. проверка структуры `recovery.bin` подтверждает padding до `0x30000`!).
++2. **`scripts/realtek-cvimg.py`:**
++   - Формирует big-endian заголовок `4sIII` (`cs6c`, `start_addr`, `burn_addr`, `len`) + данные + 2-байтовую контрольную сумму (дополнение до нуля). Проверено автотестом: сумма по 16-битным словам даёт `0x0000`, включая тест с невыровненным размером входа.
++3. **`rt-loader/src/memory.c`:**
++   - В `flush_cache()` отсутствовала защита `if (!count) return;` (при `count == 0` происходило переполнение `aend = start + 0 - 1` и бесконечный/полноадресный цикл) и отсутствовали барьеры `sync` + `ehb` после `CACHE_HIT_INVALIDATE_I` / `CACHE_HIT_WRITEBACK_INV_D` перед прыжком в распакованное ядро. **ИСПРАВЛЕНО** в коммите [`c918be0134`](../target/linux/realtek/image/rt-loader/src/memory.c).
++
++## 3. Процедура `sysupgrade` (`platform.sh`, `rtl8197f.mk`)
++
++- В `target/linux/realtek/base-files/lib/upgrade/platform.sh` используется стандартный `default_do_upgrade` (`PART_NAME=firmware`, `REQUIRE_IMAGE_METADATA=1`), что безопасно обновляет только раздел `firmware`.
++- В `target/linux/realtek/image/rtl8197f.mk` сборка `cudy-recovery` добавляет `fwtool` метаданные **после** `check-size`, поэтому финальный размер `recovery.bin` на сотни байт больше порога `check-size` (при ~11 МБ запаса это не критично, но вблизи 15.6 МБ лимита стоит учитывать).
++
++## 4. Скрипты установки (`recovery_install.py`, `tftp.sh`, `tftp.bat`)
++
++- **`recovery_install.py` (файлы ветки `docs` в корне `C:\programming\WR1500`):**
++  1. Докстринг (строка 10) указывает подключать кабель в **LAN-порт**, тогда как сообщение об ошибке (строка 52) требует **WAN-порт** (на Cudy WR1500 загрузчик TFTP ожидает на порту/портах, указанных производителем, — несоответствие вводит пользователя в заблуждение).
++  2. В реализации `tftp_put()` при получении дубликата `ACK` от предыдущего блока внешний цикл ожидает таймаута или пропускает проверку, но внутренний `for _ in range(retries):` при несовпадении `blk` повторно отправляет `DATA` (синдром "Ученика чародея", RFC 1123 §4.2.3).
++  3. Нет проверки верхнего предела размера `img` (~15.6 МБ).
++  4. Скрипты `recovery_install.py` и `tftp.sh` прошли проверку синтаксиса (`py_compile`, `sh -n`). Оригинальные файлы в корне `C:\programming\WR1500` оставлены без изменений согласно инструкции; рекомендации включены в `14_REMEDIATION_PLAN.md`.
+diff --git a/audit/13_FINDINGS.md b/audit/13_FINDINGS.md
+new file mode 100644
+index 0000000000..3eb1dd57f5
+--- /dev/null
++++ b/audit/13_FINDINGS.md
+@@ -0,0 +1,29 @@
++# 13. Сводный реестр находок аудита (Findings)
++
++Ниже перечислены все подтверждённые проблемы и опровергнутые гипотезы по итогам аудита исходного кода (базовый commit `72e80657cd92c0a98a6c2664ac4745ff433b054f`).
++
++## Матрица критичности
++
++| ID | Компонент / Файл | Краткое описание | Severity | Статус |
++|---|---|---|---|---|
++| **WR-01** | `package/kernel/mac80211/patches/rtl/128-*.patch` | При таймауте `rx_tag_wait` в RXQ `err_sync_device` не сдвигает `bd_ring->wp`, вызывая постоянный stall 5 ГГц RX; устаревшая 0-я кеш-линия при повторном NAPI poll; задержка в цикле до 100 итераций | **CRITICAL** | **ИСПРАВЛЕНО** (`39dbc8a2d2`, `f909b6092f`) |
++| **WR-02** | `package/kernel/mac80211/patches/subsys/393-*.patch` | Гонка без `sta->ps_lock` в `purge_old_ps_buffers()` с `ieee80211_sta_ps_deliver_wakeup()` ведёт к двойному вычитанию и уходу `ps_tx_buf_bytes` / `ps_buf.bytes` в минус; неатомарные счётчики `dropped`/`purged`/`expired` | **HIGH** | **ИСПРАВЛЕНО** (`89354dbd49`) |
++| **WR-03** | `target/linux/realtek/files-6.18/.../rtl8197f_nat.c` | Аппаратный outbound NAPT не проверяет remote IP/port (4-way hash 1/256) + `ROUTE_PROCESS_ARP` позволяет межподсетевой роутинг и обход `firewall4` / `conntrack` из LAN | **HIGH** | Архитектурное ограничение ASIC (документировано в `14_REMEDIATION_PLAN.md`) |
++| **WR-04** | `package/kernel/mac80211/patches/rtl/{110,114}-*.patch` | Нелимитированный `rtw_warn()` при таймауте DMA на `rtw88` (риск блокировки 1-ядерного CPU из-за UART 38400); `rtw_unregister_hw()` не вызывался при сбое IRQ; `rtw_pci_soc_rx_refill()` аллоцировал order-1 страницы без `__GFP_NOMEMALLOC` | **HIGH** | **ИСПРАВЛЕНО** (`b400f27378`, `f909b6092f`) |
++| **WR-05** | `target/linux/realtek/files-6.18/.../rtl8197f_nat.c` | `nat_netif_get()` ключуется только по MAC (слияние VLAN при одинаковых MAC); не отклонялись `FLOW_DISSECTOR_KEY_PPPOE` и `FLOW_DISSECTOR_KEY_CVLAN`; не проверялось выравнивание `offset & 3` в `ETH` mangle | **MEDIUM–HIGH** | **ИСПРАВЛЕНО** (`2bc5b4bacf`) |
++| **WR-06** | `target/linux/realtek/files-6.18/.../rtl8197f_eth.c` | OOB-чтения и знаковый underflow `skb_checksum_start_offset`/`th->doff` в `tx_offload()`; нет `skb_ensure_writable()` в `dsa_untag()`; нет `synchronize_irq()` в `stop()`; возможный двойной `napi_disable()` deadlock при ошибке рестарта | **MEDIUM** | **ИСПРАВЛЕНО** (`b96e828b65`) |
++| **WR-07** | `package/kernel/mac80211/patches/rtl/{105,122,124}-*.patch`, `realtek.mk` | Обратный порядок отмены `txq_work`/`txq_reinvoke_work` в `122`; `dev_kfree_skb_any` вместо `ieee80211_free_txskb` для `roc_queue` в `124`; неучёт `rpt_en`/HW при динамической смене региона DFS в `105`; отсутствие зависимости `rtw8832br-firmware` для `rtl8197f` в `realtek.mk` | **MEDIUM** | **ИСПРАВЛЕНО** (`39dbc8a2d2`, `f909b6092f`) |
++| **WR-08** | `target/linux/realtek/files-6.18/.../spi-realtek-spic.c`, `rt-loader/src/memory.c` | `realtek_spic_adjust_op_size()` разрешал 32 байта вместо 3 при TX без адреса; `flush_cache(0)` переполнял границу цикла и не содержал `sync; ehb` | **MEDIUM** | **ИСПРАВЛЕНО** (`c918be0134`) |
++| **WR-09** | `300-05-*.patch`, `luci-app-cpuclk/root/etc/init.d/cpuclk` | Чтение GPIO без сброса posted-записи и отсутствие `sync` перед `wait`, неучёт `BIT(14)` / делителя `HW_STRAP`; в `init.d/cpuclk` `/tmp/cpuclk.rec`, нет проверки диапазона `12..15` в `stored_clock` и игнорирование ошибок `mtd` | **MEDIUM** | **ИСПРАВЛЕНО** (`c918be0134`) |
++| **WR-10** | `package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c` | Текстовый режим `fopen("r")`, отказ при `BDINFO_END` в начале строки и чувствительность к `\r\n` | **LOW** | **ИСПРАВЛЕНО** (`c918be0134`) |
++| **WR-11** | `release_artifacts/config.buildinfo` | Отключены `CONFIG_KERNEL_CC_STACKPROTECTOR` и `CONFIG_KERNEL_KALLSYMS` | **MEDIUM** | Открыто (требует решения по конфигу сборки, см. `14_REMEDIATION_PLAN.md`) |
++| **WR-12** | `package/libs/libubox/patches/010-jshn-*.patch` | Снята фильтрация спецсимволов в ключах JSON (`jshn -r`), расширяя риск shell-инъекции при разборе недоверенного JSON | **MEDIUM** | Открыто (требует оценки совместимости `board.json` / узкого whitelist) |
++| **WR-13** | `pcie-realtek.c` | `panic_on_link_down=1` по умолчанию роняет весь роутер при 3-сек. сбое линка 5 ГГц | **MEDIUM** | Открыто (требует аппаратной проверки сценария сбоя PCIe) |
++| **WR-14** | `feeds.buildinfo` / `packages.tdrk.dev` | Кастомный фид (`luci-theme-proton2025`) собран из локального пути `/home/tdrk/...` и отсутствует в git; сторонний бинарный репозиторий | **MEDIUM** | Документировано в `11_SUPPLY_CHAIN_AUDIT.md` |
++| **WR-15** | `package/kernel/mac80211/patches/subsys/393-*.patch` | `purge_old_ps_buffers()` чистит не более 1 кадра на STA за цикл и не чистит `bc_buf` (наследие upstream mac80211) | **LOW–MEDIUM** | Документировано в `20_REMAINING_RISKS.md` |
++| **WR-16** | `recovery_install.py` (`docs`) | Разночтение LAN vs WAN в подсказке, дубликаты ACK в `tftp_put()` и отсутствие проверки лимита 16000 КБ | **LOW** | Оставлено в исходной ветке `docs`, документировано в `12_FLASH_AND_RECOVERY_AUDIT.md` |
++
++## Опровергнутые гипотезы
++- **FP-01 (`rtl8197f_nat.c` `flow_block_cb_remove`):** двойное удаление из списка не подтверждено (`block_cb->list` в ядре vs `block_cb->driver_list` в драйвере).
++- **FP-02 (`rtl8197f_nat.c` `flow_offload_eth_src` mask):** маска `0xffff` на little-endian MIPS соответствует поведению ядра для Ethernet MAC.
++- **FP-03 (`custom/packages.adb` телеметрия):** пакет `luci-theme-proton2025` проверен; вредоносной логики не выявлено.
+diff --git a/audit/14_REMEDIATION_PLAN.md b/audit/14_REMEDIATION_PLAN.md
+new file mode 100644
+index 0000000000..cb4098faf7
+--- /dev/null
++++ b/audit/14_REMEDIATION_PLAN.md
+@@ -0,0 +1,34 @@
++# 14. План исправлений (Remediation Plan)
++
++## 1. Реализованные исправления (ветка `audit/firmware-hardening`)
++
++Все безопасные, однозначно подтверждённые и не требующие переделки аппаратной модели исправления внедрены в виде логических коммитов на локальной ветке `audit/firmware-hardening` (подробности в [`15_IMPLEMENTED_FIXES.md`](15_IMPLEMENTED_FIXES.md)):
++1. **Ethernet (`rtl8197f_eth.c`):** границы `skb_headlen`/`skb->len` в `tx_offload()`, `skb_ensure_writable()` в `dsa_untag()`, `synchronize_irq()` и `eth->opened` в `stop()`/`open()`.
++2. **NAT (`rtl8197f_nat.c`):** ключ `(ifindex, mac)` для `nat_netif_get()`, отказ от CVLAN/PPPoE, выравнивание ETH mangle.
++3. **Wi-Fi 5 ГГц (`rtw89` + `realtek.mk`):** исправление stall RX-кольца и кеша в `128`, порядок `cancel_*work` в `122`, `ieee80211_free_txskb` в `124`, обновление HW DFS при смене региона в `105`, зависимость `rtw8832br-firmware`.
++4. **Wi-Fi 2.4 ГГц (`rtw88`):** `dev_warn_ratelimited()` и `rtw_unregister_hw()` в `110`, `__GFP_NOMEMALLOC` в `114`.
++5. **mac80211 PS buffer (`393`):** синхронизация `purge_old_ps_buffers()` под `sta->ps_lock`, перевод счётчиков на `atomic_t`.
++6. **SPIC, загрузчик, разгон и `bdinfo`:** исправления `spi-realtek-spic.c`, `rt-loader/src/memory.c`, `300-05`, `init.d/cpuclk`, `cudy-bdinfo-read.c`.
++
++## 2. Рекомендации по отложенным и архитектурным пунктам (требуют тестирования на железе или решения владельца)
++
++### P1 (Перед следующим релизом)
++1. **Включить защиту стека ядра и символы отладки в релизной конфигурации:**
++   - Добавить `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` и `CONFIG_KERNEL_KALLSYMS=y` (или проверить на реальной нагрузке отсутствие заметного падения throughput).
++2. **Ограничить применение аппаратного NAT offload в мульти-сегментных конфигурациях (WR-03):**
++   - Из-за аппаратной архитектуры outbound NAPT и `ROUTE_PROCESS_ARP` в RTL8197F для конфигураций с изолированным гостевым/IoT сегментом рекомендуется:
++     - либо подключать в `flowtable` только интерфейсы с одинаковой политикой доверия (`lan` + `wan`, исключая `guest`),
++     - либо документировать в `README.md`, что при включении `Hardware flow offloading` (`firewall4`) гостевые подсети/межзоновая фильтрация должны исключаться из offload,
++     - (перспективно для `rtl8197f_nat.c`): при наличии публичного datasheet switch core RTL8197F исследовать, возможно ли отключение `ROUTE_PROCESS_ARP` для транзитного трафика и строгий 5-tuple match для outbound NAPT.
++3. **Зафиксировать рецепт `luci-theme-proton2025` и `config.buildinfo` в git:**
++   - Добавить `custom-feed` (или конкретный `PKG_SOURCE_URL` + `PKG_HASH` темы) и эталонный `diffconfig` в репозиторий, чтобы любой мог воспроизвести сборку без `packages.tdrk.dev`.
++
++### P2 (Среднесрочные улучшения после стендовых проверок)
++1. **Уточнить белый список символов в `010-jshn-keep-key-names-when-loading-JSON.patch`:**
++   - Разрешить в `write_key_string()` только безопасный набор `isalnum((unsigned char)*key) || *key == '-' || *key == '_' || *key == '.' || *key == ':'`, заменяя прочие на `'_'` (удовлетворяет `phy0-ap0` и исключает shell-метасимволы).
++2. **Проверить `pcie_realtek.panic_on_link_down=0` на физическом устройстве:**
++   - Убедиться, при каком сценарии 8832BR роняет PCIe-линк, и можно ли ограничиться перезапуском PCIe/драйвера вместо паники всего маршрутизатора.
++3. **Улучшить `recovery_install.py` в ветке `docs`:**
++   - Исправить противоречие LAN/WAN в тексте справки, игнорировать дубликаты `ACK` без повторной отправки `DATA`, проверять верхний предел размера образа (`16000 * 1024`).
++4. **Очистка PS-буфера в `393` (`purge_old_ps_buffers`):**
++   - При массовом сне десятков клиентов рассмотреть цикл вытеснения до достижения порога `bytes_limit`, включая проверку `bc_buf`.
+diff --git a/audit/15_IMPLEMENTED_FIXES.md b/audit/15_IMPLEMENTED_FIXES.md
+new file mode 100644
+index 0000000000..47b1f84a2d
+--- /dev/null
++++ b/audit/15_IMPLEMENTED_FIXES.md
+@@ -0,0 +1,15 @@
++# 15. Реализованные исправления
++
++Все исправления внесены в локальную ветку `audit/firmware-hardening` поверх исходного коммита `72e80657cd92c0a98a6c2664ac4745ff433b054f` и сгруппированы в 7 коммитах (15 изменённых файлов, `+185 / -65` строк).
++
++## Список коммитов на `audit/firmware-hardening`
++
++| SHA | Сообщение и суть изменений | Изменённые файлы |
++|---|---|---|
++| `b96e828b65` | **realtek: rtl8197f_eth: harden TX offload bounds, DSA untag, and stop idempotency**<br>- Проверка `skb_headlen` для ETH (`ETH_HLEN`), VLAN (`VLAN_ETH_HLEN`), IPv4 (`iphdr`, `iph->ihl >= 5`), IPv6 (`ipv6hdr`) и TCP (`tcphdr`), защита от отрицательного `skb_checksum_start_offset()` и underflow `th->doff`.<br>- Вызов `skb_ensure_writable()` перед `memmove()` в `rtl8197f_eth_dsa_untag()`.<br>- Добавление `synchronize_irq(ndev->irq)` в `rtl8197f_eth_stop()`.<br>- Добавление флага `eth->opened` для идемпотентности `open()`/`stop()` и исключения deadlock `napi_disable()`. | `target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c` |
++| `2bc5b4bacf` | **realtek: rtl8197f_nat: isolate netif entries by ifindex and reject CVLAN/PPPoE flows**<br>- Индексация `nat->netif` по паре `(ifindex, mac)` вместо одного MAC.<br>- Отклонение правил с `FLOW_DISSECTOR_KEY_CVLAN` и `FLOW_DISSECTOR_KEY_PPPOE` в `nat_rule_parse()`.<br>- Проверка выравнивания `act->mangle.offset & 3` для `FLOW_ACT_MANGLE_HDR_TYPE_ETH`. | `target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c` |
++| `39dbc8a2d2` | **mac80211: rtw89: fix RX tag wait stall, work cancellation order, and DFS region update**<br>- Продвижение `bd_ring->wp`, `rtw89_pci_sync_skb_for_device()`, очистка `diliver_skb`/`diliver_desc.ready` и возврат `1` при таймауте `rx_tag_wait` в RXQ.<br>- Инвалидация 0-й кеш-линии RXBD при `rx_ring->rx_tag_wait == true` перед первым чтением и снижение `RTW89_PCI_RX_TAG_RETRY` с 100 до 16.<br>- Отмена `txq_reinvoke_work` до `txq_work` в `rtw89_core_stop()` (патч `122`).<br>- Освобождение неудачных TX SKB из `roc_queue` через `ieee80211_free_txskb()` (патч `124`).<br>- Синхронизация `dfs->rpt_en` и вызов `rtw89_dfs_hw_rpt()` при смене DFS-региона только при активном `RTW89_FLAG_RUNNING` (патч `105`).<br>- Замена зависимости прошивки `rtl8852ce-firmware` на `rtw8832br-firmware` для `TARGET_realtek_rtl8197f` в `realtek.mk`. | `package/kernel/mac80211/patches/rtl/105-*.patch`<br>`package/kernel/mac80211/patches/rtl/122-*.patch`<br>`package/kernel/mac80211/patches/rtl/124-*.patch`<br>`package/kernel/mac80211/patches/rtl/128-*.patch`<br>`package/kernel/mac80211/realtek.mk` |
++| `b400f27378` | **mac80211: rtw88: ratelimit DMA timeout warning, fix unregister path, and guard RX allocations**<br>- Замена `rtw_warn` на `dev_warn_ratelimited` в `rtw_pci_dma_check()` (патч `110`).<br>- Замена `ieee80211_unregister_hw()` на `rtw_unregister_hw()` при ошибке `devm_request_threaded_irq()` (патч `110`).<br>- Добавление `__GFP_NOMEMALLOC` в `rtw_pci_soc_rx_refill()` (патч `114`). | `package/kernel/mac80211/patches/rtl/110-*.patch`<br>`package/kernel/mac80211/patches/rtl/114-*.patch` |
++| `89354dbd49` | **mac80211: synchronize PS buffer purge with sta->ps_lock and atomic counters**<br>- Захват `sta->ps_lock` вокруг `skb_dequeue()` и вычитания байтов в `purge_old_ps_buffers()`.<br>- Перевод счётчиков `dropped`, `purged`, `expired` в `ps_buf` и debugfs на `atomic_t`. | `package/kernel/mac80211/patches/subsys/393-*.patch` |
++| `c918be0134` | **realtek: harden SPIC op sizing, loader cache flush, cpuclk, and bdinfo reader**<br>- Ограничение `realtek_spic_adjust_op_size()` до `SPIC_MAX_TX_NOADDR_DATA` при `addr.nbytes == 0`.<br>- Проверка `if (!count) return;` и барьеры `sync; ehb` в `rt-loader` `flush_cache()`.<br>- Сброс posted-записи (`__raw_readl` + `__sync()`) в `rtl8197f_failsafe_held()`, `sync` перед `wait`, очистка `BIT(14)` (`GENMASK(20, 14)`) и проверка `BIT(14) | GENMASK(20, 19)` в `300-05`.<br>- Валидация `sel` в `12..15`, `mktemp`, обработка ошибок `mtd` в `init.d/cpuclk`.<br>- Бинарный режим `"rb"`, тримминг `\r` и распознавание `BDINFO_END` в начале буфера в `cudy-bdinfo-read.c`. | `.../drivers/spi/spi-realtek-spic.c`<br>`.../image/rt-loader/src/memory.c`<br>`.../patches-6.18/300-05-*.patch`<br>`package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk`<br>`package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c` |
++| `f909b6092f` | **mac80211: align unified diff hunk headers after patch edits**<br>- Корректировка заголовков `@@` и смещений в `105`, `110`, `128` по итогам проверки. | `package/kernel/mac80211/patches/rtl/{105,110,128}-*.patch` |
+diff --git a/audit/16_TEST_RESULTS.md b/audit/16_TEST_RESULTS.md
+new file mode 100644
+index 0000000000..f8bac2ca91
+--- /dev/null
++++ b/audit/16_TEST_RESULTS.md
+@@ -0,0 +1,39 @@
++# 16. Результаты проверок и тестирования
++
++## 1. Ограничения среды выполнения (блокеры полной сборки)
++
++- Аудит и правки выполнялись на хосте **Windows**.
++- Демон Docker Desktop Linux engine (`npipe:////./pipe/dockerDesktopLinuxEngine`) не был запущен/недоступен, а локальный кросс-компилятор (`mipsel-openwrt-linux-gcc`), утилиты `quilt`, `cppcheck`, `shellcheck`, `clang` в среде хоста отсутствуют.
++- **Следствие:** полная сборка образа OpenWrt (`make -j$(nproc)`), компиляция ядра Linux 6.18.52 под `mipsel` и запуск на реальном роутере **не выполнялись на данном хосте** и честно отражены как неподтверждённые сборкой. Полная инструкция воспроизводимой сборки приведена в [`18_BUILD_GUIDE.md`](18_BUILD_GUIDE.md), а план проверки на устройстве — в [`17_HARDWARE_VALIDATION_PLAN.md`](17_HARDWARE_VALIDATION_PLAN.md).
++
++## 2. Выполненные проверки и их фактические результаты
++
++Все перечисленные ниже проверки выполнены скриптом верификации после финального коммита `f909b6092f`:
++
++### 2.1. Структурная проверка unified diff всех патчей (`148` файлов)
++- **Охват:** все `.patch` файлы в `package/kernel/mac80211/patches/rtl/`, `target/linux/realtek/patches-6.18/` и `package/kernel/mac80211/patches/subsys/393-*.patch` (всего **148** патчей).
++- **Проверяемые инварианты:** точное совпадение счётчиков старых/новых строк (`old_cnt == old_len`, `new_cnt == new_len`) в каждом заголовке `@@ -a,b +c,d @@` и монотонная согласованность смещений `new_start - old_start` между блоками.
++- **Результат:** `PATCH_CHECK: scanned=148 errors=0` (после первоначального выявления и исправления 4 несоответствий в коммите `f909b6092f`).
++
++### 2.2. Проверка синтаксиса Python и юнит-тест `realtek-cvimg.py`
++- `py_compile`: успешно пройдено для `OpenWRT-WR1500/scripts/realtek-cvimg.py` и `recovery_install.py`.
++- Функциональный тест `realtek-cvimg.py`: сгенерирован синтетический образ невыровненного размера (`1026` байт) с `--signature cs6c --start-addr 0x80a00000 --burn-addr 0x80a00000`.
++- **Результат:** `CVIMG_TEST: sig=b'cs6c' addr=0x80a00000 burn=0x80a00000 flen=1028 body_len=1028 cksum16=0x0000`.
++
++### 2.3. Проверка синтаксиса shell-скриптов (`sh -n` через Git Bash POSIX sh)
++Проверены:
++- `package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk` — `SH_SYNTAX OK`
++- `target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network` — `SH_SYNTAX OK`
++- `target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults` — `SH_SYNTAX OK`
++- `target/linux/realtek/base-files/lib/upgrade/platform.sh` — `SH_SYNTAX OK`
++- `tftp.sh` — `SH_SYNTAX OK`
++- `release.sh` — `SH_SYNTAX OK`
++
++### 2.4. Проверка бинарных релизных артефактов и цепочки поставки
++- Контрольная сумма `C:\programming\WR1500\recovery.bin` проверена: размер `11,206,715` байт, SHA-256 `ab3c8edb617efdbcd36e1bd67ded4f802698b952939f1f08bda7053572db9b2c` полностью совпадает с официальным файлом `sha256sums` релиза `wr1500-2026.09.28-17.40-snapshot`.
++- Проверены индексы `https://packages.tdrk.dev/wr1500-2026.09.28-17.40-snapshot/`, подпись ECDSA `custom/packages.adb` и содержимое `luci-theme-proton2025-1.4.2-r1.apk`.
++
++## 3. Непроверенные на этом хосте аспекты (подлежат обязательной проверке на этапе сборки / железа)
++- Сборка `target/linux/realtek` и пакета `kmod-mac80211` / `cudy-bdinfo-read` / `rt-loader` компилятором GCC под `mipsel_24kc`.
++- Применение патчей `quilt` поверх реального распакованного дерева ядра 6.18.52 и backports mac80211.
++- Стресс-тестирование трафика, DFS, NAPI stall, разгона и `sysupgrade` на физическом Cudy WR1500 V1.0.
+diff --git a/audit/17_HARDWARE_VALIDATION_PLAN.md b/audit/17_HARDWARE_VALIDATION_PLAN.md
+new file mode 100644
+index 0000000000..7e7047ed5c
+--- /dev/null
++++ b/audit/17_HARDWARE_VALIDATION_PLAN.md
+@@ -0,0 +1,48 @@
++# 17. План проверки на физическом устройстве (Hardware Validation Plan — Cudy WR1500 V1.0)
++
++> **Важно:** Перед началом тестирования сделайте полный дамп заводских разделов `u-boot`, `cfg`, `bdinfo`, `reserved` через SSH (`cat /dev/mtdX > /tmp/mtdX.bin`) и сохраните их на внешнем носителе. Наличие оригинального `recovery.bin` (или TFTP-сервера с UART-консолью 38400 8N1) обязательно для отката.
++
++## 1. Базовая проверка загрузки и целостности разделов (UART + SSH)
++
++1. Прошить собранный образ из ветки `audit/firmware-hardening` через `sysupgrade -n` (или recovery) и снять полный лог UART (`console=ttyS0,38400`).
++2. Проверить в логе загрузки:
++   - Запуск `rt-loader`: корректная декомпрессия ядра и отсутствие артефактов кеша (`flush_cache`).
++   - Определение частоты CPU (`rtl8197f_cpu_freq`: `1000MHz`).
++   - Разметку `/proc/mtd`: наличие `u-boot`, `cfg`, `bdinfo`, `firmware`, `reserved`, `cpuclk` с верными смещениями и флагами `RO`.
++   - Работу watchdog (`rtl819x_wdt`), отсутствие ложных срабатываний `pcie-realtek` link down.
++   - Корректное чтение `cudy-bdinfo-read -i /dev/mtd2` (вывод всех полей без потери `BDINFO_END`, корректный код страны и дефолтный PIN в `/etc/board.json` / UCI `wireless`).
++
++## 2. Тестирование Ethernet, DSA (RTL8367RB-VC) и Hardware NAT (`rtl8197f_eth` / `rtl8197f_nat`)
++
++1. **Изоляция портов LAN/WAN (`725`–`727`, `rtl8197f_eth_dsa_untag`):**
++   - Подключить два хоста в `lan1`/`lan2` и внешний источник трафика в `wan`; убедиться, что до загрузки моста/правил трафик `wan ↔ lan` строго фильтруется `nftables`.
++   - Подать фреймы с клонированными `skb` (например, мост с `mirror` / `tcpdump` на `eth0` и `lan1..lan3`) и проверить отсутствие порчи L2-заголовков при `dsa_untag`.
++2. **TX/TSO/CSUM Offload (`rtl8197f_eth_tx_offload`):**
++   - Прогнать `iperf3` TCP/UDP (включая 802.1Q VLAN тегированный трафик IPv4/IPv6 и фрагментированные/нелинейные пакеты); проверить счётчики `ethtool -S eth0` (`tx_csum_offload`, `tx_tso`, отсутствие `tx_timeout`).
++   - Ввести стресс-перезапуск интерфейса (`ip link set eth0 down/up`, `ethtool -G eth0 rx 64` -> `256`) при нагрузке; убедиться в отсутствии зависания RTNL/NAPI (`eth->opened` + `synchronize_irq`).
++3. **Аппаратный NAPT и многоинтерфейсная изоляция (`rtl8197f_nat`):**
++   - Включить `Software + Hardware flow offloading` в `firewall4`; замерить LAN↔WAN скорость (`iperf3` multi-stream) и убедиться в снижении загрузки CPU (`top` / `mpstat`).
++   - Проверить PPPoE на WAN (если используется): поток PPPoE не должен попадать в `rtl8197f_nat` (`FLOW_DISSECTOR_KEY_PPPOE` отклонён -> работает программный fast-path/slow-path без обрыва).
++   - Проверить гостевой VLAN / второй мост (`br-guest`, при необходимости с тем же MAC) — убедиться по таблицам `debugfs` SWCORE и изоляции трафика, что гостевой трафик **не** получает доступ к основной подсети LAN и не объединяется в общий `NAT_VID`.
++
++## 3. Тестирование Wi-Fi 2.4 ГГц (`rtw88`), 5 ГГц (`rtw89`) и `mac80211` PS-буфера
++
++1. **Стабильность RX на 5 ГГц (`128`, `124`, `122`):**
++   - Запустить длительный двунаправленный трафик (`iperf3` на 30–60 минут + смешанный ICMP/UDP/TCP с 3–5 клиентами).
++   - Следить за `dmesg` и счётчиками `rx_tag_late` / `rx_tag_dropped`: убедиться, что при возникновении поздних RX-тегов кольцо RX не «замерзает» (`RX stall` отсутствует), а `dmesg` не затопляет UART.
++   - Выполнить 20 циклов `wifi down && wifi up` / смены каналов без паники ядра и подвисаний `txq_work`.
++2. **DFS (`105`):**
++   - Установить канал DFS (например, 52 или 100 в поддерживаемой стране CA/EU/RU), дождаться завершения CAC (`iw dev phy1-ap0 info` / `hostapd_cli status`).
++   - Вручную переключить регуляторный домен во время работы (`iw reg set ...`) и проверить через debugfs, что состояние `rpt_en` и `R_AX_DFS_CFG0` обновилось корректно; протестировать `simulate_radar`.
++3. **2.4 ГГц (`110`, `114`) и работа с низким запасом RAM (`393`):**
++   - Прогнать параллельно 2.4 ГГц + 5 ГГц нагрузку, проверяя `/sys/kernel/debug/ieee80211/phy*/ps_buffer/{bytes,dropped,purged,expired}` при подключении спящих IoT/смартфон-клиентов (WMM Power Save).
++   - Убедиться, что счётчик `bytes` никогда не становится отрицательным/огромным (признак underflow `atomic_t`), а свободная память (`/proc/meminfo` `MemAvailable`) стабильна в течение 24 часов без OOM killer.
++
++## 4. Тестирование `spi-realtek-spic`, `cpuclk` и безопасности
++
++1. **Flash RW (`spi-realtek-spic`) и `cpuclk` (`300-05`, `/etc/init.d/cpuclk`):**
++   - Проверить запись конфигурации UCI (`uci commit` / перезапись overlay), проверить отсутствие ошибок SPI в `dmesg`.
++   - Тестирование переключения частоты: задать `1050` МГц через LuCI (`luci-app-cpuclk`) -> перезагрузка -> убедиться по `dmesg` (`CPU frequency from the strap register: 1050MHz`) и `/var/run/cpuclk`.
++   - **Failsafe-тест:** зажать кнопку WPS при подаче питания -> убедиться в `dmesg` наличии `CPU clock: failsafe key held` и откате частоты на штатные `1000 MHz`. По окончании тестов вернуть штатную частоту `1000 MHz`.
++2. **Watchdog & `ramoops`:**
++   - Убедиться, что `/sys/fs/pstore` смонтирован (при наличии тестовой перезагрузки watchdog сохраняется в `ramoops@7000000`).
+diff --git a/audit/18_BUILD_GUIDE.md b/audit/18_BUILD_GUIDE.md
+new file mode 100644
+index 0000000000..247cb9fcc2
+--- /dev/null
++++ b/audit/18_BUILD_GUIDE.md
+@@ -0,0 +1,78 @@
++# 18. Руководство по воспроизводимой сборке (Build Guide)
++
++> **Статус на текущем хосте (Windows):** сборка на данном компьютере не выполнялась из-за отсутствия запущенного Linux-демона Docker Desktop (`dockerDesktopLinuxEngine`) и отсутствия локального Linux cross-toolchain (`mipsel-openwrt-linux-gcc`). Ниже приведена точная последовательность команд для сборки пропатченной прошивки в официальном CI-контейнере проекта (`.devcontainer/ci-env/devcontainer.json`) или на Linux (Ubuntu/Debian).
++
++## 1. Требования к среде сборки
++
++- ОС Linux x86_64 (или Docker-контейнер `ghcr.io/openwrt/buildbot/buildworker-v3.8.0:v9`, указанный в `.devcontainer/ci-env/devcontainer.json`).
++- Пакеты OpenWrt build prerequisites (`build-essential`, `clang`, `flex`, `bison`, `g++`, `gawk`, `gcc-multilib`, `g++-multilib`, `gettext`, `git`, `libncurses-dev`, `libssl-dev`, `python3`, `python3-setuptools`, `rsync`, `swig`, `unzip`, `zlib1g-dev`, `file`, `wget`).
++- Не менее 30 ГБ свободного места на диске.
++
++## 2. Подготовка исходного кода и фидов
++
++```bash
++cd /path/to/OpenWRT-WR1500
++git checkout audit/firmware-hardening
++
++# Проверка чистоты рабочей копии (audit/ содержит только документацию)
++git status -s
++
++# Обновление стандартных фидов согласно feeds.conf.default
++# Примечание: в оригинальной сборке использовался локальный custom-feed для luci-theme-proton2025,
++# которого нет в git. Если он не нужен, его достаточно закомментировать или убрать из feeds.buildinfo.
++./scripts/feeds update -a
++./scripts/feeds install -a
++```
++
++## 3. Выбор конфигурации для Cudy WR1500 V1.0
++
++Вариант А — минимальный профиль Cudy WR1500 из `config.buildinfo` релиза (предпочтительно с усилением ядра):
++```bash
++# Базовый выбор цели и профиля:
++cat <<'EOF' > .config
++CONFIG_TARGET_realtek=y
++CONFIG_TARGET_realtek_rtl8197f=y
++CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
++# Рекомендуемое усиление ядра (см. WR-11 в 13_FINDINGS.md):
++CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y
++CONFIG_KERNEL_KALLSYMS=y
++EOF
++
++make defconfig
++```
++
++Вариант Б — воспроизведение точного набора пакетов официального снимка:
++- Скопировать `release_artifacts/config.buildinfo` в `.config`, при необходимости удалить упоминания `luci-theme-proton2025` (если нет локального `custom-feed`), добавить:
++  - `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` (заменив `CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y`)
++  - `CONFIG_KERNEL_KALLSYMS=y`
++- Выполнить `make defconfig`.
++
++## 4. Сборка и проверка
++
++```bash
++# 1. Проверка применения всех патчей ядра (включая 300-05) и mac80211 (100..131, 393):
++make target/linux/prepare V=s
++make package/kernel/mac80211/prepare V=s
++
++# 2. Загрузка исходников и полная сборка:
++make -j$(nproc) download
++make -j$(nproc) V=w
++
++# 3. Целевые артефакты для Cudy WR1500 появятся в:
++ls -lh bin/targets/realtek/rtl8197f/*cudy_wr1500*
++```
++
++Ожидаемые файлы выхода:
++- `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-sysupgrade.bin` (обновление из работающего OpenWrt)
++- `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin` (восстановление через TFTP / OEM bootloader, содержит `OEM_BOOT` по смещению `0x1FC00`)
++
++## 5. Быстрый запуск через Docker (Linux / Windows при работающем Docker Desktop)
++
++```bash
++docker run --rm -it \
++  -v "$(pwd)":/workdir \
++  -w /workdir \
++  ghcr.io/openwrt/buildbot/buildworker-v3.8.0:v9 \
++  bash
++```
++Внутри контейнера выполнить шаги разделов 2–4 под пользователем `buildbot`.
+diff --git a/audit/19_RELEASE_READINESS.md b/audit/19_RELEASE_READINESS.md
+new file mode 100644
+index 0000000000..f79b9f2b48
+--- /dev/null
++++ b/audit/19_RELEASE_READINESS.md
+@@ -0,0 +1,23 @@
++# 19. Оценка готовности к промышленной эксплуатации (Release Readiness)
++
++## Вердикт по исходной ветке `main` (`72e80657cd`)
++**НЕ ГОТОВО ДЛЯ 24/7 ЭКСПЛУАТАЦИИ БЕЗ ИСПРАВЛЕНИЙ (NO-GO).**
++Ключевые блокеры исходного состояния:
++- **CRITICAL (WR-01):** постоянный stall RX-кольца 5 ГГц при таймауте `rx_tag_wait` в `rtw89` (патч `128`).
++- **HIGH (WR-02):** гонка без `sta->ps_lock` в `mac80211` (`393`), приводящая к отрицательному переполнению учёта памяти PS-буфера.
++- **HIGH (WR-04):** риск блокировки CPU нелимитированным `rtw_warn` в `rtw88` (`110`) и аллокация order-1 RX-буферов без `__GFP_NOMEMALLOC` (`114`).
++- **HIGH (WR-03):** архитектурный обход `firewall4` через аппаратный outbound NAPT / `ROUTE_PROCESS_ARP`.
++
++## Вердикт по исправленной ветке `audit/firmware-hardening` (`f909b6092f`)
++**УСЛОВНО ГОТОВО К ТЕСТИРОВАНИЮ НА УСТРОЙСТВЕ (CANDIDATE FOR HARDWARE VALIDATION / CONDITIONAL GO после компиляции и стенда).**
++
++Что устранено и подтверждено проверкой структуры/синтаксиса:
++- Все критические и серьёзные программные баги в `rtl8197f_eth.c`, `rtl8197f_nat.c`, `rtw89` (`105`, `122`, `124`, `128`, `realtek.mk`), `rtw88` (`110`, `114`), `mac80211` (`393`), `spi-realtek-spic.c`, `rt-loader/src/memory.c`, `300-05`, `init.d/cpuclk` и `cudy-bdinfo-read.c` исправлены в 7 логических коммитах.
++- Все **148** `.patch` файлов прошли строгую проверку счётчиков и смещений hunks (`0` ошибок).
++
++Что остаётся обязательным перед переводом в 24/7 production:
++1. Выполнить реальную кросс-компиляцию `mipsel_24kc` по [`18_BUILD_GUIDE.md`](18_BUILD_GUIDE.md) (на текущем Windows-хосте заблокировано отсутствием Docker/toolchain).
++2. Включить `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` и `CONFIG_KERNEL_KALLSYMS=y`.
++3. Провести полный прогон на физическом Cudy WR1500 V1.0 согласно [`17_HARDWARE_VALIDATION_PLAN.md`](17_HARDWARE_VALIDATION_PLAN.md).
++4. Учитывать архитектурное ограничение HW NAPT (`WR-03`) при настройке гостевых/изолированных VLAN.
++5. Устанавливать сложный пароль `root` сразу после первой загрузки прошивки (в окне первого запуска `04_defaults` открывает Wi-Fi с заводским PIN).
+diff --git a/audit/20_REMAINING_RISKS.md b/audit/20_REMAINING_RISKS.md
+new file mode 100644
+index 0000000000..c085e0d59a
+--- /dev/null
++++ b/audit/20_REMAINING_RISKS.md
+@@ -0,0 +1,12 @@
++# 20. Оставшиеся риски и ограничения (Remaining Risks)
++
++| Риск | Категория | Описание и причина сохранения | Митигация / Контроль |
++|---|---|---|---|
++| **R-01: Обход `firewall4` / `conntrack` в HW Outbound NAPT (`rtl8197f_nat.c`, WR-03)** | Безопасность (ASIC) | Аппаратный движок RTL8197F хранит outbound NAPT без полного remote IP/port и поддерживает межподсетевую маршрутизацию (`ROUTE_PROCESS_ARP`). Из-за отсутствия полной публичной документации на все биты таблиц SWCORE безопасное отключение без потери аппаратного NAT требует экспериментов на железе | Не включать изолированные гостевые/IoT интерфейсы в hardware flowtable offload, либо выключать HW flow offloading при строгих требованиях межзоновой фильтрации |
++| **R-02: Невыполненная кросс-компиляция и отсутствие стендового прогона на железе** | Верификация | На текущем хосте Windows недоступен Docker Linux daemon и `mipsel` toolchain. Код проверен ручным аудитом и парсером патчей/скриптов, но ещё не собран GCC 6.18.52 и не запущен на плате WR1500 | Собрать образ по `18_BUILD_GUIDE.md` и пройти чеклист `17_HARDWARE_VALIDATION_PLAN.md` до реальной эксплуатации |
++| **R-03: Отключённые `STACKPROTECTOR` и `KALLSYMS` в `config.buildinfo` (WR-11)** | Безопасность / Отладка | Штатная конфигурация релиза `2026.09.28` не включает защиту стека ядра и символы для `ramoops` | Добавить `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` и `CONFIG_KERNEL_KALLSYMS=y` в `.config` |
++| **R-04: Расширение поверхности `jshn -r` (`010-jshn`, WR-12)** | Безопасность user space | Отказ от фильтрации символов ключей JSON допускает спецсимволы в именах переменных/строках при парсинге недоверенных JSON | Не использовать `jshn -r` на внешних/недоверенных JSON; в перспективе сузить до белого списка `[A-Za-z0-9_.:-]` |
++| **R-05: `panic_on_link_down=1` в `pcie-realtek.c` (WR-13)** | Доступность 24/7 | При 3-секундной потере PCIe-линка с RTL8832BR весь роутер паникует и уходит в перезагрузку | Проверить работу с `panic_on_link_down=0` на физическом устройстве |
++| **R-06: Невоспроизводимый `custom-feed` и внешний бинарный хост `packages.tdrk.dev` (WR-14)** | Supply chain | Рецепт `luci-theme-proton2025` отсутствует в git; сторонний индекс пакетов управляется автором вне GitHub | Использовать `apk` только из доверенного источника или собирать все пакеты самостоятельно без внешнего `custom` фида |
++| **R-07: Ограничение очистки PS-буфера в `393` (WR-15)** | Память (128 МБ) | `purge_old_ps_buffers()` удаляет максимум 1 unicast-кадр на STA за срабатывание и не затрагивает `bc_buf`, что унаследовано от логики upstream | Мониторить `/sys/kernel/debug/ieee80211/*/ps_buffer/` при большом количестве спящих клиентов |
++| **R-08: Разгон CPU (1050–1200 МГц) без термодатчика** | Аппаратное здоровье | В SoC нет читаемого в Linux сенсора температуры (включение ручное через `luci-app-cpuclk`, дефолт — 1000 МГц) | Для 24/7 в закрытом пластиковом корпусе рекомендуется оставлять штатные **1000 MHz** |
+diff --git a/audit/PROGRESS.md b/audit/PROGRESS.md
+new file mode 100644
+index 0000000000..0ad49ced53
+--- /dev/null
++++ b/audit/PROGRESS.md
+@@ -0,0 +1,23 @@
++# Прогресс аудита OpenWRT-WR1500 (Cudy WR1500 V1.0)
++
++**Последнее обновление:** 2026-12-09 00:05 +03:00
++**Базовый commit (`main`):** `72e80657cd92c0a98a6c2664ac4745ff433b054f` (`r36593+79-220866c5cf`)
++**Ветка аудита:** `audit/firmware-hardening` (HEAD: `f909b6092f` + документация `audit/`)
++
++## Статус этапов
++
++| № | Этап | Статус | Примечание |
++|---|---|---|---|
++| 1 | Инвентаризация проекта | **DONE** | `01_REPOSITORY_INVENTORY.md` |
++| 2 | Архитектурный анализ и аппаратная платформа | **DONE** | `02_ARCHITECTURE.md`, `03_HARDWARE_ANALYSIS.md` |
++| 3 | Сравнение с upstream | **DONE** | `04_UPSTREAM_DIFF.md` |
++| 4 | Threat modeling | **DONE** | `05_THREAT_MODEL.md` |
++| 5 | Аудит ядра и DTS | **DONE** | `07_KERNEL_AUDIT.md` |
++| 6 | Аудит драйверов Wi-Fi и SPI | **DONE** | `08_DRIVERS_AUDIT.md` |
++| 7 | Аудит сетевой подсистемы (Ethernet/DSA/NAT) | **DONE** | `09_NETWORK_AUDIT.md` |
++| 8 | Аудит безопасности прошивки | **DONE** | `06_SECURITY_AUDIT.md` |
++| 9 | Аудит установки, флеша и разгона | **DONE** | `12_FLASH_AND_RECOVERY_AUDIT.md` |
++| 10 | Аудит производительности и supply chain | **DONE** | `10_PERFORMANCE_AUDIT.md`, `11_SUPPLY_CHAIN_AUDIT.md` |
++| 11 | Исправление подтверждённых дефектов | **DONE** | 7 коммитов на `audit/firmware-hardening` (`b96e828b65..f909b6092f`), см. `15_IMPLEMENTED_FIXES.md` |
++| 12 | Сборка и верификация | **DONE (частично заблокировано средой)** | Патч-проверка (148 файлов, 0 ошибок), `py_compile`, юнит-тест `realtek-cvimg.py`, `sh -n` пройдены; полная кросс-компиляция на Windows заблокирована отсутствием Docker engine / toolchain (`16_TEST_RESULTS.md`, `18_BUILD_GUIDE.md`) |
++| 13 | Итоговые отчёты (`00..20`) | **DONE** | Полный комплект отчётов и `17_HARDWARE_VALIDATION_PLAN.md` сформирован |
+diff --git a/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch b/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
+index ec6c458be7..3e8d3cd93a 100644
+--- a/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
++++ b/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
+@@ -346,7 +346,7 @@ new file mode 100644
+ index 0000000..3d79570
+ --- /dev/null
+ +++ b/drivers/net/wireless/realtek/rtw89/dfs.c
+-@@ -0,0 +1,595 @@
++@@ -0,0 +1,606 @@
+ +// SPDX-License-Identifier: GPL-2.0
+ +/* Copyright(c) 2007 - 2020  Realtek Corporation
+ + *
+@@ -627,16 +627,27 @@ index 0000000..3d79570
+ +			  enum nl80211_dfs_regions region)
+ +{
+ +	struct rtw89_dfs_info *dfs = &rtwdev->dfs;
+++	const struct cfg80211_chan_def *chandef;
+++	bool radar = false;
+ +
+ +	if (!dfs->supported || dfs->region == region)
+ +		return;
+ +
+++	chandef = rtw89_dfs_chandef(rtwdev);
+++	if (chandef)
+++		radar = cfg80211_chandef_dfs_required(rtwdev->hw->wiphy, chandef,
+++						      NL80211_IFTYPE_AP) > 0;
+++
+ +	spin_lock_bh(&dfs->lock);
+ +	dfs->region = region;
+-+	rtw89_dfs_select_types(dfs, rtw89_dfs_chandef(rtwdev));
+++	rtw89_dfs_select_types(dfs, chandef);
+ +	rtw89_dfs_reset(dfs);
+++	dfs->rpt_en = radar && dfs->types;
+ +	spin_unlock_bh(&dfs->lock);
+ +
+++	if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
+++		rtw89_dfs_hw_rpt(rtwdev, dfs->rpt_en);
+++
+ +	rtw89_debug(rtwdev, RTW89_DBG_DFS, "DFS region %s\n",
+ +		    rtw89_dfs_region_str(region));
+ +}
+diff --git a/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch b/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
+index ce8a9ca9aa..96e0e05784 100644
+--- a/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
++++ b/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
+@@ -430,7 +430,8 @@ index a304672..9129bf1 100644
+ +
+  	/* rx tag mismatch, throw a warning */
+  	if (total_pkt_size != rtwpci->rx_tag)
+- 		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
++-		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
+++		dev_warn_ratelimited(rtwdev->dev, "pci bus timeout, check dma status\n");
+ @@ -819,7 +838,7 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
+  	size = skb->len;
+  
+@@ -662,7 +663,7 @@ index a304672..9129bf1 100644
+ +					0, KBUILD_MODNAME, rtwdev);
+ +	if (ret) {
+ +		rtw_err(rtwdev, "failed to request irq %d\n", ret);
+-+		ieee80211_unregister_hw(hw);
+++		rtw_unregister_hw(rtwdev, hw);
+ +		goto err_napi_deinit;
+ +	}
+ +
+diff --git a/package/kernel/mac80211/patches/rtl/114-wifi-rtw88-pci-pass-the-payload-of-received-frames-up.patch b/package/kernel/mac80211/patches/rtl/114-wifi-rtw88-pci-pass-the-payload-of-received-frames-up.patch
+index 416fe03bf2..762aaac0a4 100644
+--- a/package/kernel/mac80211/patches/rtl/114-wifi-rtw88-pci-pass-the-payload-of-received-frames-up.patch
++++ b/package/kernel/mac80211/patches/rtl/114-wifi-rtw88-pci-pass-the-payload-of-received-frames-up.patch
+@@ -95,7 +95,7 @@ index 1459563..e758ad3 100644
+ +	struct rtw_pci *rtwpci = (struct rtw_pci *)rtwdev->priv;
+ +	struct sk_buff *skb;
+ +
+-+	skb = rtw_pci_alloc_rx_skb(rtwpci, GFP_ATOMIC);
+++	skb = rtw_pci_alloc_rx_skb(rtwpci, GFP_ATOMIC | __GFP_NOMEMALLOC);
+ +	if (!skb)
+ +		return -ENOMEM;
+ +
+diff --git a/package/kernel/mac80211/patches/rtl/122-wifi-rtw89-stop-the-TX-queue-work-with-the-core.patch b/package/kernel/mac80211/patches/rtl/122-wifi-rtw89-stop-the-TX-queue-work-with-the-core.patch
+index 33d8f5d0ee..57d1f5b537 100644
+--- a/package/kernel/mac80211/patches/rtl/122-wifi-rtw89-stop-the-TX-queue-work-with-the-core.patch
++++ b/package/kernel/mac80211/patches/rtl/122-wifi-rtw89-stop-the-TX-queue-work-with-the-core.patch
+@@ -59,8 +59,8 @@ index e4f6fb5..b31e6df 100644
+  	rtw89_mac_flush_txq(rtwdev, BIT(rtwdev->hw->queues) - 1, true);
+  	rtw89_hci_stop(rtwdev);
+ +	/* wait for a TX queue work that started before RUNNING was cleared */
+-+	cancel_work_sync(&rtwdev->txq_work);
+ +	cancel_delayed_work_sync(&rtwdev->txq_reinvoke_work);
+++	cancel_work_sync(&rtwdev->txq_work);
+  	rtw89_hci_deinit(rtwdev);
+  	rtw89_mac_pwr_off(rtwdev);
+  	rtw89_hci_reset(rtwdev);
+diff --git a/package/kernel/mac80211/patches/rtl/124-wifi-rtw89-don-t-flood-the-console-from-the-data-path.patch b/package/kernel/mac80211/patches/rtl/124-wifi-rtw89-don-t-flood-the-console-from-the-data-path.patch
+index d0ee7c73cd..6f3b57736b 100644
+--- a/package/kernel/mac80211/patches/rtl/124-wifi-rtw89-don-t-flood-the-console-from-the-data-path.patch
++++ b/package/kernel/mac80211/patches/rtl/124-wifi-rtw89-don-t-flood-the-console-from-the-data-path.patch
+@@ -91,8 +91,9 @@ index b31e6df..127c0d8 100644
+  		ret = rtw89_core_tx_write(rtwdev, vif, sta, skb, &qsel);
+  		if (ret) {
+ -			rtw89_warn(rtwdev, "pending tx failed with %d\n", ret);
++-			dev_kfree_skb_any(skb);
+ +			rtw89_warn_ratelimited(rtwdev, "pending tx failed with %d\n", ret);
+- 			dev_kfree_skb_any(skb);
+++			ieee80211_free_txskb(rtwdev->hw, skb);
+  		} else {
+  			rtw89_core_tx_kick_off(rtwdev, qsel);
+ @@ -6927,6 +6929,7 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)
+diff --git a/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch b/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
+index e643c52de8..cd49298f10 100644
+--- a/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
++++ b/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
+@@ -87,7 +87,7 @@ index 3aa6748..a31b91d 100644
+ + * goes by the index alone.
+ + */
+ +#define RTW89_PCI_RX_TAG_TRUST	8
+-+#define RTW89_PCI_RX_TAG_RETRY	100
+++#define RTW89_PCI_RX_TAG_RETRY	16
+  
+ -	return 0;
+ +static bool rtw89_pci_rx_tag_trusted(struct rtw89_dev *rtwdev,
+@@ -98,7 +98,7 @@ index 3aa6748..a31b91d 100644
+  }
+  
+  static
+-@@ -228,22 +229,93 @@ int rtw89_pci_sync_skb_for_device_and_validate_rx_info(struct rtw89_dev *rtwdev,
++@@ -228,22 +229,98 @@ int rtw89_pci_sync_skb_for_device_and_validate_rx_info(struct rtw89_dev *rtwdev,
+  						       struct sk_buff *skb)
+  {
+  	struct rtw89_pci_rx_info *rx_info = RTW89_PCI_RX_SKB_CB(skb);
+@@ -107,6 +107,11 @@ index 3aa6748..a31b91d 100644
+ +	const struct rtw89_pci_info *info = rtwdev->pci_info;
+ +	int rx_tag_retry = RTW89_PCI_RX_TAG_RETRY;
+ +
+++	if (rx_ring->rx_tag_wait)
+++		dma_sync_single_range_for_device(rtwdev->dev, rx_info->dma, 0,
+++						 sizeof(struct rtw89_pci_rxbd_info),
+++						 DMA_FROM_DEVICE);
+++
+ +	rtw89_pci_sync_skb_for_cpu(rtwdev, skb);
+ +	rtw89_pci_rxbd_info_update(rtwdev, skb);
+  
+@@ -200,18 +205,27 @@ index 3aa6748..a31b91d 100644
+  }
+  
+  static void rtw89_pci_ctrl_txdma_ch_ax(struct rtw89_dev *rtwdev, bool enable)
+-@@ -420,8 +492,8 @@ static u32 rtw89_pci_rxbd_deliver_skbs(struct rtw89_dev *rtwdev,
++@@ -420,8 +497,16 @@ static u32 rtw89_pci_rxbd_deliver_skbs(struct rtw89_dev *rtwdev,
+  
+  	ret = rtw89_pci_sync_skb_for_device_and_validate_rx_info(rtwdev, rx_ring, skb);
+  	if (ret) {
+ -		rtw89_err_ratelimited(rtwdev, "failed to update %d RXBD info: %d\n",
+ -				      bd_ring->wp, ret);
++-		goto err_sync_device;
+ +		if (rtw89_pci_rx_tag_wait(rtwdev, rx_ring, skb))
+ +			return 0;
+- 		goto err_sync_device;
+++		/* Tag never arrived: skip the stuck buffer instead of stalling */
+++		rtw89_pci_sync_skb_for_device(rtwdev, skb);
+++		rtw89_pci_rxbd_increase(rx_ring, 1);
+++		if (rx_ring->diliver_skb) {
+++			dev_kfree_skb_any(rx_ring->diliver_skb);
+++			rx_ring->diliver_skb = NULL;
+++		}
+++		rx_ring->diliver_desc.ready = false;
+++		return 1;
+  	}
+  
+-@@ -509,13 +581,9 @@ static void rtw89_pci_rxbd_deliver(struct rtw89_dev *rtwdev,
++@@ -509,13 +594,9 @@ static void rtw89_pci_rxbd_deliver(struct rtw89_dev *rtwdev,
+  
+  	while (cnt && rtwdev->napi_budget_countdown > 0) {
+  		rx_cnt = rtw89_pci_rxbd_deliver_skbs(rtwdev, rx_ring);
+@@ -227,7 +241,7 @@ index 3aa6748..a31b91d 100644
+  
+  		cnt -= rx_cnt;
+  	}
+-@@ -792,9 +860,9 @@ static u32 rtw89_pci_release_tx_skbs(struct rtw89_dev *rtwdev,
++@@ -792,9 +873,9 @@ static u32 rtw89_pci_release_tx_skbs(struct rtw89_dev *rtwdev,
+  
+  	ret = rtw89_pci_sync_skb_for_device_and_validate_rx_info(rtwdev, rx_ring, skb);
+  	if (ret) {
+@@ -240,7 +254,7 @@ index 3aa6748..a31b91d 100644
+  	}
+  
+  	/*
+-@@ -823,33 +891,27 @@ out:
++@@ -823,33 +904,27 @@ out:
+  	cnt++;
+  
+  	return cnt;
+@@ -285,7 +299,7 @@ index 3aa6748..a31b91d 100644
+  }
+  
+  static int rtw89_pci_poll_rpq_dma(struct rtw89_dev *rtwdev,
+-@@ -867,7 +929,7 @@ static int rtw89_pci_poll_rpq_dma(struct rtw89_dev *rtwdev,
++@@ -867,7 +942,7 @@ static int rtw89_pci_poll_rpq_dma(struct rtw89_dev *rtwdev,
+  	if (cnt == 0)
+  		goto out_unlock;
+  
+@@ -294,7 +308,7 @@ index 3aa6748..a31b91d 100644
+  
+  out_unlock:
+  	spin_unlock_bh(&rtwpci->trx_lock);
+-@@ -2149,6 +2211,8 @@ static void rtw89_pci_reset_trx_rings(struct rtw89_dev *rtwdev)
++@@ -2149,6 +2224,8 @@ static void rtw89_pci_reset_trx_rings(struct rtw89_dev *rtwdev)
+  		rx_ring->diliver_skb = NULL;
+  		rx_ring->diliver_desc.ready = false;
+  		rx_ring->target_rx_tag = 0;
+@@ -303,7 +317,7 @@ index 3aa6748..a31b91d 100644
+  
+  		if (info->group_bd_addr) {
+  			if (addr_desa_l)
+-@@ -4029,6 +4093,8 @@ static int rtw89_pci_alloc_rx_ring(struct rtw89_dev *rtwdev,
++@@ -4029,6 +4106,8 @@ static int rtw89_pci_alloc_rx_ring(struct rtw89_dev *rtwdev,
+  	rx_ring->diliver_skb = NULL;
+  	rx_ring->diliver_desc.ready = false;
+  	rx_ring->target_rx_tag = 0;
+@@ -312,7 +326,7 @@ index 3aa6748..a31b91d 100644
+  
+  	for (i = 0; i < len; i++) {
+  		if (rx_ring->page_buf)
+-@@ -4857,6 +4923,12 @@ static int rtw89_pci_napi_poll(struct napi_struct *napi, int budget)
++@@ -4857,6 +4936,12 @@ static int rtw89_pci_napi_poll(struct napi_struct *napi, int budget)
+  
+  	rtw89_write32(rtwdev, isr_def->isr_clear_rxq.addr, isr_def->isr_clear_rxq.data);
+  	work_done += rtw89_pci_poll_rxq_dma(rtwdev, rtwpci, rtwdev->napi_budget_countdown);
+diff --git a/package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch b/package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch
+index 50499535ab..c42011334c 100644
+--- a/package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch
++++ b/package/kernel/mac80211/patches/subsys/393-wifi-mac80211-make-the-power-save-buffer-limits-configurable.patch
+@@ -59,9 +59,9 @@ index 622d710..ba2eeca 100644
+ +	debugfs_create_u32("total_limit", 0600, psd, &local->ps_buf.total_limit);
+ +	debugfs_create_u32("bytes_limit", 0600, psd, &local->ps_buf.bytes_limit);
+ +	debugfs_create_atomic_t("bytes", 0400, psd, &local->ps_buf.bytes);
+-+	debugfs_create_u32("dropped", 0400, psd, &local->ps_buf.dropped);
+-+	debugfs_create_u32("purged", 0400, psd, &local->ps_buf.purged);
+-+	debugfs_create_u32("expired", 0400, psd, &local->ps_buf.expired);
+++	debugfs_create_atomic_t("dropped", 0400, psd, &local->ps_buf.dropped);
+++	debugfs_create_atomic_t("purged", 0400, psd, &local->ps_buf.purged);
+++	debugfs_create_atomic_t("expired", 0400, psd, &local->ps_buf.expired);
+ +
+  	statsd = debugfs_create_dir("statistics", phyd);
+  
+@@ -102,7 +102,7 @@ index 551eb2d..756171b 100644
+ +		/* frames dropped for the limit per AC, for the others,
+ +		 * and after STA_TX_BUFFER_EXPIRE
+ +		 */
+-+		u32 dropped, purged, expired;
+++		atomic_t dropped, purged, expired;
+ +	} ps_buf;
+  
+  	bool pspolling;
+@@ -159,7 +159,7 @@ index b5b9994..b5ecf14 100644
+  		local->total_ps_buffered--;
+ +		atomic_sub(skb->truesize, &sta->ps_tx_buf_bytes);
+ +		atomic_sub(skb->truesize, &local->ps_buf.bytes);
+-+		local->ps_buf.expired++;
+++		atomic_inc(&local->ps_buf.expired);
+  		ps_dbg(sta->sdata, "Buffered frame expired (STA %pM)\n",
+  		       sta->sta.addr);
+  		ieee80211_free_txskb(&local->hw, skb);
+@@ -243,24 +243,30 @@ index f55c0c1..a181a1b 100644
+  /* This function is called whenever the AP is about to exceed the maximum limit
+   * of buffered frames for power saving STAs. This situation should not really
+   * happen often during normal operation, so dropping the oldest buffered packet
+-@@ -363,6 +372,8 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
++@@ -363,6 +372,14 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
+++			unsigned long flags;
+++
+++			spin_lock_irqsave(&sta->ps_lock, flags);
+  			skb = skb_dequeue(&sta->ps_tx_buf[ac]);
+  			total += skb_queue_len(&sta->ps_tx_buf[ac]);
+  			if (skb) {
+ +				atomic_sub(skb->truesize, &sta->ps_tx_buf_bytes);
+ +				atomic_sub(skb->truesize, &local->ps_buf.bytes);
+++			}
+++			spin_unlock_irqrestore(&sta->ps_lock, flags);
+++			if (skb) {
+  				purged++;
+  				ieee80211_free_txskb(&local->hw, skb);
+  				break;
+-@@ -371,6 +382,7 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
++@@ -371,6 +388,7 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
+  	}
+  
+  	local->total_ps_buffered = total;
+-+	local->ps_buf.purged += purged;
+++	atomic_add(purged, &local->ps_buf.purged);
+  	ps_dbg_hw(&local->hw, "PS buffers full - purged %d frames\n", purged);
+  }
+  
+-@@ -424,7 +436,7 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
++@@ -424,7 +442,7 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
+  		return TX_CONTINUE;
+  
+  	/* buffered in mac80211 */
+@@ -269,7 +275,7 @@ index f55c0c1..a181a1b 100644
+  		purge_old_ps_buffers(tx->local);
+  
+  	if (skb_queue_len(&ps->bc_buf) >= AP_MAX_BC_BUFFER) {
+-@@ -479,7 +491,7 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
++@@ -479,7 +497,7 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
+  
+  		ps_dbg(sta->sdata, "STA %pM aid %d: PS buffer for AC %d\n",
+  		       sta->sta.addr, sta->sta.aid, ac);
+@@ -278,7 +284,7 @@ index f55c0c1..a181a1b 100644
+  			purge_old_ps_buffers(tx->local);
+  
+  		/* sync with ieee80211_sta_ps_deliver_wakeup */
+-@@ -496,15 +508,22 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
++@@ -496,15 +514,22 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
+  			return TX_CONTINUE;
+  		}
+  
+@@ -291,7 +297,7 @@ index f55c0c1..a181a1b 100644
+  			       sta->sta.addr, ac);
+ +			atomic_sub(old->truesize, &sta->ps_tx_buf_bytes);
+ +			atomic_sub(old->truesize, &local->ps_buf.bytes);
+-+			local->ps_buf.dropped++;
+++			atomic_inc(&local->ps_buf.dropped);
+  			ieee80211_free_txskb(&local->hw, old);
+  		} else
+  			tx->local->total_ps_buffered++;
+diff --git a/package/kernel/mac80211/realtek.mk b/package/kernel/mac80211/realtek.mk
+index 9e1f6fa5fc..8693a6490e 100644
+--- a/package/kernel/mac80211/realtek.mk
++++ b/package/kernel/mac80211/realtek.mk
+@@ -591,7 +591,7 @@ endef
+ define KernelPackage/rtw89-8852ce
+   $(call KernelPackage/mac80211/Default)
+   TITLE:=Realtek RTL8852CE support
+-  DEPENDS+= +kmod-rtw89-pci +!TARGET_realtek_rtl8197f:rtl8852ce-firmware
++  DEPENDS+= +kmod-rtw89-pci +!TARGET_realtek_rtl8197f:rtl8852ce-firmware +TARGET_realtek_rtl8197f:rtw8832br-firmware
+   FILES:= \
+ 	$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8852c.ko \
+ 	$(PKG_BUILD_DIR)/drivers/net/wireless/realtek/rtw89/rtw89_8852ce.ko
+diff --git a/package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c b/package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c
+index 776f51da7b..2f73e2e874 100644
+--- a/package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c
++++ b/package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c
+@@ -243,6 +243,8 @@ static bool bdinfo_next(char **pos, char **name, char **value)
+ 		} else {
+ 			*pos = line + strlen(line);
+ 		}
++		if (*pos > line && end && end > line && end[-1] == '\r')
++			end[-1] = '\0';
+ 
+ 		if (!strcmp(line, BDINFO_END))
+ 			return false;
+@@ -268,9 +270,15 @@ static bool bdinfo_next(char **pos, char **name, char **value)
+ 
+ static bool bdinfo_complete(const char *text)
+ {
+-	const char *p = strstr(text, "\n" BDINFO_END);
++	const char *p;
++	size_t elen = sizeof(BDINFO_END) - 1;
+ 
+-	return p && (p[sizeof(BDINFO_END)] == '\0' || p[sizeof(BDINFO_END)] == '\n');
++	if (strncmp(text, BDINFO_END, elen) == 0 &&
++	    (text[elen] == '\0' || text[elen] == '\n' || text[elen] == '\r'))
++		return true;
++
++	p = strstr(text, "\n" BDINFO_END);
++	return p && (p[elen + 1] == '\0' || p[elen + 1] == '\n' || p[elen + 1] == '\r');
+ }
+ 
+ static void usage(int status)
+@@ -323,7 +331,7 @@ int main(int argc, char *argv[])
+ 		return EXIT_FAILURE;
+ 	}
+ 
+-	f = fopen(input_file, "r");
++	f = fopen(input_file, "rb");
+ 	if (!f) {
+ 		fprintf(stderr, "ERROR: Failed to open %s: %s\n", input_file,
+ 			strerror(errno));
+diff --git a/package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk b/package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk
+index 4c685a9546..194d2adcc3 100755
+--- a/package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk
++++ b/package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk
+@@ -22,21 +22,37 @@ stored_clock() {
+ 
+ 	sel=$((0x$(echo "$rec" | cut -c9-10)))
+ 	inv=$((0x$(echo "$rec" | cut -c11-12)))
+-	[ $((sel + inv)) -eq 255 ] && echo $((450 + 50 * sel)) || echo 1000
++	if [ $((sel + inv)) -eq 255 ] && [ "$sel" -ge 12 ] && [ "$sel" -le 15 ]; then
++		echo $((450 + 50 * sel))
++	else
++		echo 1000
++	fi
+ }
+ 
+ write_clock() {
+-	local sel
++	local sel tmp ret
+ 
+ 	if [ "$1" = 1000 ]; then
+-		mtd -q erase "$PART" >/dev/null 2>&1
+-		return
++		if ! mtd -q erase "$PART" >/dev/null 2>&1; then
++			logger -t cpuclk "failed to erase $PART partition"
++			return 1
++		fi
++		return 0
+ 	fi
+ 
+ 	sel=$((($1 - 450) / 50))
+-	printf "CLKS\\$(printf %o $sel)\\$(printf %o $((255 - sel)))" > /tmp/cpuclk.rec
+-	mtd -q write /tmp/cpuclk.rec "$PART" >/dev/null 2>&1
+-	rm -f /tmp/cpuclk.rec
++	tmp=$(mktemp -t cpuclk.XXXXXX) || {
++		logger -t cpuclk "failed to create temp file"
++		return 1
++	}
++	printf "CLKS\\$(printf %o $sel)\\$(printf %o $((255 - sel)))" > "$tmp"
++	mtd -q write "$tmp" "$PART" >/dev/null 2>&1
++	ret=$?
++	rm -f "$tmp"
++	if [ "$ret" -ne 0 ]; then
++		logger -t cpuclk "failed to write $PART partition"
++		return 1
++	fi
+ }
+ 
+ start_service() {
+@@ -64,7 +80,7 @@ start_service() {
+ 	1050|1100|1150|1200) ;;
+ 	*) clock=1000 ;;
+ 	esac
+-	[ "$(stored_clock "$dev")" = "$clock" ] || write_clock "$clock"
++	[ "$(stored_clock "$dev")" = "$clock" ] || write_clock "$clock" || return 1
+ 
+ 	printf 'setting=%s\nrunning=%s\nfailsafe=%s\n' \
+ 		"$clock" "$running" "${failsafe:-0}" > "$STATUS"
+diff --git a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c
+index c8417878db..cb6587c7e5 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c
++++ b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c
+@@ -236,6 +236,7 @@ struct rtl8197f_eth {
+ 	struct work_struct reset_work;
+ 	struct rtl8197f_eth_stats stats;
+ 	bool cpu_tag;
++	bool opened;
+ 	struct metadata_dst *dsa_meta[RTL8197F_ETH_PORTS];
+ 	struct rtl8197f_nat *nat;
+ 
+@@ -496,27 +497,38 @@ static irqreturn_t rtl8197f_eth_irq(int irq, void *data)
+ static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb,
+ 				   u32 *w0, u32 *w3, u32 *w4, u32 *w5)
+ {
+-	unsigned int l3 = ETH_HLEN, l4 = skb_checksum_start_offset(skb);
+-	__be16 proto = ((struct ethhdr *)skb->data)->h_proto;
++	unsigned int l3 = ETH_HLEN, hdrlen;
++	int l4 = skb_checksum_start_offset(skb);
++	__be16 proto;
+ 	struct tcphdr *th;
+ 	u8 l4proto;
+ 
++	if (skb_headlen(skb) < ETH_HLEN)
++		goto sw;
++
++	proto = ((struct ethhdr *)skb->data)->h_proto;
+ 	if (proto == htons(ETH_P_8021Q)) {
++		if (skb_headlen(skb) < VLAN_ETH_HLEN)
++			goto sw;
+ 		proto = ((struct vlan_ethhdr *)skb->data)->h_vlan_encapsulated_proto;
+ 		l3 += VLAN_HLEN;
+ 		*w0 |= TXD0_VLAN;
+ 	}
+ 
+-	if (proto == htons(ETH_P_IP) && l4 + sizeof(struct udphdr) <= skb_headlen(skb)) {
++	if (l4 < (int)l3 || l4 + sizeof(struct udphdr) > skb_headlen(skb))
++		goto sw;
++
++	if (proto == htons(ETH_P_IP) &&
++	    l3 + sizeof(struct iphdr) <= skb_headlen(skb)) {
+ 		struct iphdr *iph = (struct iphdr *)(skb->data + l3);
+ 
+-		if (l4 != l3 + iph->ihl * 4)
++		if (iph->ihl < 5 || l4 != l3 + iph->ihl * 4)
+ 			goto sw;
+ 		l4proto = iph->protocol;
+ 		*w3 |= TXD3_IPV4 | TXD3_IPV4_1ST | TXD3_L3CS;
+ 		*w5 |= FIELD_PREP(TXD5_IPV4_HLEN, iph->ihl);
+ 	} else if (proto == htons(ETH_P_IPV6) &&
+-		   l4 + sizeof(struct udphdr) <= skb_headlen(skb)) {
++		   l3 + sizeof(struct ipv6hdr) <= skb_headlen(skb)) {
+ 		struct ipv6hdr *ip6h = (struct ipv6hdr *)(skb->data + l3);
+ 
+ 		if (l4 != l3 + sizeof(*ip6h))
+@@ -529,6 +541,7 @@ static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb
+ 	}
+ 
+ 	if (l4proto == IPPROTO_TCP &&
++	    l4 + sizeof(struct tcphdr) <= skb_headlen(skb) &&
+ 	    skb->csum_offset == offsetof(struct tcphdr, check))
+ 		*w0 |= FIELD_PREP(TXD0_TYPE, PKT_TYPE_TCP);
+ 	else if (l4proto == IPPROTO_UDP && !skb_is_gso(skb) &&
+@@ -545,7 +558,10 @@ static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb
+ 
+ 	/* The switch core only segments frames longer than one segment */
+ 	th = (struct tcphdr *)(skb->data + l4);
+-	if (skb->len - l4 - th->doff * 4 > skb_shinfo(skb)->gso_size) {
++	hdrlen = th->doff * 4;
++	if (th->doff < 5 || l4 + hdrlen > skb->len)
++		goto sw;
++	if (skb->len - l4 - hdrlen > skb_shinfo(skb)->gso_size) {
+ 		*w4 |= TXD4_LSO;
+ 		*w5 |= FIELD_PREP(TXD5_MSS, skb_shinfo(skb)->gso_size) |
+ 		       FIELD_PREP(TXD5_TCP_HLEN, th->doff);
+@@ -580,10 +596,16 @@ static int rtl8197f_eth_dsa_untag(struct sk_buff *skb, u32 *ports)
+ 		return -EINVAL;
+ 
+ 	*ports = get_unaligned_be16(tag + 6) & FIELD_MAX(TXD4_DP);
++	if (!*ports)
++		return -EINVAL;
++
++	if (skb_ensure_writable(skb, 2 * ETH_ALEN + RTL8197F_ETH_DSA_TAG_LEN))
++		return -ENOMEM;
++
+ 	memmove(skb->data + RTL8197F_ETH_DSA_TAG_LEN, skb->data, 2 * ETH_ALEN);
+ 	__skb_pull(skb, RTL8197F_ETH_DSA_TAG_LEN);
+ 
+-	return *ports ? 0 : -EINVAL;
++	return 0;
+ }
+ 
+ static netdev_tx_t rtl8197f_eth_xmit(struct sk_buff *skb, struct net_device *ndev)
+@@ -1008,6 +1030,9 @@ static int rtl8197f_eth_open(struct net_device *ndev)
+ 	struct rtl8197f_eth *eth = netdev_priv(ndev);
+ 	int ret;
+ 
++	if (eth->opened)
++		return 0;
++
+ 	ret = rtl8197f_eth_alloc_rings(eth);
+ 	if (ret)
+ 		return ret;
+@@ -1017,6 +1042,7 @@ static int rtl8197f_eth_open(struct net_device *ndev)
+ 	rtl8197f_eth_hw_start(eth);
+ 	netif_carrier_on(ndev);
+ 	netif_start_queue(ndev);
++	eth->opened = true;
+ 
+ 	return 0;
+ }
+@@ -1025,9 +1051,14 @@ static int rtl8197f_eth_stop(struct net_device *ndev)
+ {
+ 	struct rtl8197f_eth *eth = netdev_priv(ndev);
+ 
++	if (!eth->opened)
++		return 0;
++
++	eth->opened = false;
+ 	netif_stop_queue(ndev);
+ 	netif_carrier_off(ndev);
+ 	rtl8197f_eth_hw_stop(eth);
++	synchronize_irq(ndev->irq);
+ 	napi_disable(&eth->napi);
+ 	rtl8197f_eth_free_rings(eth);
+ 
+diff --git a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c
+index e86428b211..7621c8dadd 100644
+--- a/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c
++++ b/target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c
+@@ -189,6 +189,7 @@
+ #define NAT_AGE				15
+ 
+ struct rtl8197f_nat_netif {
++	int ifindex;
+ 	u8 mac[ETH_ALEN];
+ 	u8 ports;			/* member ports of its VLAN */
+ 	unsigned int refs;
+@@ -243,6 +244,7 @@ struct rtl8197f_nat_rule {
+ 	__be32 nat_saddr, nat_daddr;	/* as sent */
+ 	__be16 nat_sport, nat_dport;
+ 	struct ethhdr eth;		/* as sent */
++	int in_ifindex, out_ifindex;
+ 	u8 in_mac[ETH_ALEN];		/* the router's MAC on the ingress port */
+ 	unsigned int in_mtu, out_mtu;
+ 	__be32 lan_net;			/* the subnet of the LAN host */
+@@ -452,7 +454,7 @@ static int nat_vlan_write(struct rtl8197f_nat *nat, int netif, u8 ports)
+ 	return nat_write(nat, SW_TBL_VLAN, NAT_VID(netif), vlan, ARRAY_SIZE(vlan));
+ }
+ 
+-static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
++static int nat_netif_get(struct rtl8197f_nat *nat, int ifindex, const u8 *mac,
+ 			 unsigned int mtu)
+ {
+ 	struct rtl8197f_nat_netif *netif;
+@@ -464,7 +466,8 @@ static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
+ 		if (!netif->refs) {
+ 			if (idx < 0)
+ 				idx = i;
+-		} else if (ether_addr_equal(netif->mac, mac)) {
++		} else if (netif->ifindex == ifindex &&
++			   ether_addr_equal(netif->mac, mac)) {
+ 			netif->refs++;
+ 			return i;
+ 		}
+@@ -495,6 +498,7 @@ static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
+ 		return ret;
+ 
+ 	netif = &nat->netif[idx];
++	netif->ifindex = ifindex;
+ 	ether_addr_copy(netif->mac, mac);
+ 	netif->ports = 0;
+ 	netif->refs = 1;
+@@ -720,7 +724,8 @@ static int nat_nh_get_rule(struct rtl8197f_nat *nat,
+ {
+ 	int netif, l2, extip = -1;
+ 
+-	netif = nat_netif_get(nat, rule->eth.h_source, rule->out_mtu);
++	netif = nat_netif_get(nat, rule->out_ifindex, rule->eth.h_source,
++			      rule->out_mtu);
+ 	if (netif < 0)
+ 		return netif;
+ 
+@@ -1081,7 +1086,8 @@ static int nat_flow_add(struct rtl8197f_nat *nat, unsigned long cookie,
+ 	flow->out_port = -1;
+ 
+ 	flow->extip = nat_extip_get(nat, conn->ext_ip);
+-	flow->in_netif = nat_netif_get(nat, rule->in_mac, rule->in_mtu);
++	flow->in_netif = nat_netif_get(nat, rule->in_ifindex, rule->in_mac,
++				       rule->in_mtu);
+ 	if (flow->extip < 0 || flow->in_netif < 0) {
+ 		ret = flow->extip < 0 ? flow->extip : flow->in_netif;
+ 		goto err;
+@@ -1214,7 +1220,7 @@ static int nat_rule_mangle(struct rtl8197f_nat_rule *rule,
+ 		 * Each MAC address comes as a 4 and a 2 byte part. The mask
+ 		 * keeps the bytes that the value does not set.
+ 		 */
+-		if (act->mangle.offset > 8)
++		if (act->mangle.offset > 8 || (act->mangle.offset & 3))
+ 			return -EOPNOTSUPP;
+ 		dst = (u8 *)&rule->eth + act->mangle.offset;
+ 		src = (const u8 *)&act->mangle.val;
+@@ -1337,12 +1343,14 @@ static int nat_rule_parse(struct rtl8197f_nat *nat, struct flow_cls_offload *cls
+ 
+ 	memset(rule, 0, sizeof(*rule));
+ 
+-	/* Routed IPv4 TCP and UDP, without VLAN or PPPoE */
++	/* Routed IPv4 TCP and UDP, without VLAN, CVLAN or PPPoE */
+ 	if (!flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_META) ||
+ 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_CONTROL) ||
+ 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_BASIC) ||
+ 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_PORTS) ||
+-	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_VLAN))
++	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_VLAN) ||
++	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_CVLAN) ||
++	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_PPPOE))
+ 		return -EOPNOTSUPP;
+ 
+ 	flow_rule_match_control(fr, &control);
+@@ -1401,6 +1409,8 @@ static int nat_rule_parse(struct rtl8197f_nat *nat, struct flow_cls_offload *cls
+ 	} else {
+ 		in_l3 = nat_l3_dev(dev);
+ 		out_l3 = nat_l3_dev(out_dev);
++		rule->in_ifindex = in_l3->ifindex;
++		rule->out_ifindex = out_l3->ifindex;
+ 		ether_addr_copy(rule->in_mac, in_l3->dev_addr);
+ 		rule->in_mtu = READ_ONCE(in_l3->mtu);
+ 		rule->out_mtu = READ_ONCE(out_l3->mtu);
+diff --git a/target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c b/target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c
+index 732e04a587..1a061f82e1 100644
+--- a/target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c
++++ b/target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c
+@@ -125,8 +125,12 @@ static int realtek_spic_adjust_op_size(struct spi_mem *mem,
+ {
+ 	if (op->data.dir == SPI_MEM_DATA_IN)
+ 		op->data.nbytes = min_t(unsigned int, op->data.nbytes, SPIC_FIFO_SIZE);
+-	else if (op->data.dir == SPI_MEM_DATA_OUT)
+-		op->data.nbytes = min_t(unsigned int, op->data.nbytes, SPIC_MAX_TX_DATA);
++	else if (op->data.dir == SPI_MEM_DATA_OUT) {
++		unsigned int max_len = op->addr.nbytes ? SPIC_MAX_TX_DATA :
++							 SPIC_MAX_TX_NOADDR_DATA;
++
++		op->data.nbytes = min_t(unsigned int, op->data.nbytes, max_len);
++	}
+ 
+ 	return 0;
+ }
+diff --git a/target/linux/realtek/image/rt-loader/src/memory.c b/target/linux/realtek/image/rt-loader/src/memory.c
+index 2e16d8afaa..2c68aad3af 100644
+--- a/target/linux/realtek/image/rt-loader/src/memory.c
++++ b/target/linux/realtek/image/rt-loader/src/memory.c
+@@ -30,8 +30,14 @@ void flush_cache(void *start_addr, size_t count)
+ 	 */
+ 
+ 	unsigned long lsize = 16;
+-	unsigned long addr = (unsigned long)start_addr & ~(lsize - 1);
+-	unsigned long aend = ((unsigned long)start_addr + count - 1) & ~(lsize - 1);
++	unsigned long addr;
++	unsigned long aend;
++
++	if (!count)
++		return;
++
++	addr = (unsigned long)start_addr & ~(lsize - 1);
++	aend = ((unsigned long)start_addr + count - 1) & ~(lsize - 1);
+ 
+ 	while (1) {
+ 		CACHE_OP(CACHE_HIT_INVALIDATE_I, addr);
+@@ -40,6 +46,13 @@ void flush_cache(void *start_addr, size_t count)
+ 			break;
+ 		addr += lsize;
+ 	}
++
++	__asm__ __volatile__(
++		"	.set	push		\n"
++		"	.set	mips32r2	\n"
++		"	sync			\n"
++		"	ehb			\n"
++		"	.set	pop		\n");
+ }
+ 
+ void free(void *ptr)
+diff --git a/target/linux/realtek/patches-6.18/300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch b/target/linux/realtek/patches-6.18/300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch
+index 2b1b3ca4c5..8879f3fe58 100644
+--- a/target/linux/realtek/patches-6.18/300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch
++++ b/target/linux/realtek/patches-6.18/300-05-realtek-rtl8197f-apply-the-CPU-clock-stored-in-flash.patch
+@@ -53,7 +53,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+  #define RTL8197F_BOND_OPTION		0x000c
+  #define RTL8197F_GIMR2			0x3020
+  #define RTL8197F_IRR5			0x302c
+-@@ -76,6 +91,203 @@ static u32 __init rtl8197f_cpu_freq(void
++@@ -76,6 +91,208 @@ static u32 __init rtl8197f_cpu_freq(void
+  	return (mhz >> ((strap >> 19) & 0x3)) * 1000000;
+  }
+  
+@@ -156,6 +156,8 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+ +	mask = BIT(args.args[0]);
+ +	__raw_writel(__raw_readl(base) & ~mask, base);
+ +	__raw_writel(__raw_readl(base + 0x8) & ~mask, base + 0x8);
+++	__raw_readl(base + 0x8);
+++	__sync();
+ +
+ +	held = 0;
+ +	for (i = 0; i < 8; i++)
+@@ -186,12 +188,13 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+ +	/* Interrupts stay off: the 24K leaves WAIT on any unmasked line */
+ +	write_c0_status((status & ~(ST0_IE | ST0_IM)) | STATUSF_IP2);
+ +
+-+	strap = soc_r32(RTL8197F_HW_STRAP) & ~(GENMASK(20, 19) | GENMASK(18, 15));
+++	strap = soc_r32(RTL8197F_HW_STRAP) & ~GENMASK(20, 14);
+ +	soc_w32(strap | (sel << 15), RTL8197F_HW_STRAP);
+ +
+ +	__asm__ __volatile__(
+ +		"	.set	push		\n"
+ +		"	.set	mips32r2	\n"
+++		"	sync			\n"
+ +		"	ehb			\n"
+ +		"	nop; nop; nop; nop	\n"
+ +		"	wait			\n"
+@@ -214,7 +217,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+ +{
+ +	struct device_node *np, *part = NULL;
+ +	unsigned int sel;
+-+	u32 offset;
+++	u32 offset, strap;
+ +	u8 rec[8];
+ +	int held;
+ +
+@@ -235,8 +238,10 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+ +		goto out;
+ +
+ +	sel = rec[4];
+++	strap = soc_r32(RTL8197F_HW_STRAP);
+ +	if (sel < 12 || sel > 15 ||
+-+	    sel == ((soc_r32(RTL8197F_HW_STRAP) >> 15) & 0xf))
+++	    (!(strap & (BIT(14) | GENMASK(20, 19))) &&
+++	     sel == ((strap >> 15) & 0xf)))
+ +		goto out;
+ +
+ +	held = rtl8197f_failsafe_held(np);
+@@ -257,7 +262,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+  static unsigned int __init realtek_measure_hpt_freq(void)
+  {
+  	struct device_node *np;
+-@@ -94,6 +306,7 @@ static unsigned int __init realtek_measu
++@@ -94,6 +311,7 @@ static unsigned int __init realtek_measu
+  
+  	/* The boot code may have set another CPU clock than the DT one */
+  	if (soc_info.family == RTL8197F_FAMILY_ID) {
