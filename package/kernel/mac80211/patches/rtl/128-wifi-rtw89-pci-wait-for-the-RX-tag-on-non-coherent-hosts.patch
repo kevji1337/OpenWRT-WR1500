@@ -87,7 +87,7 @@ index 3aa6748..a31b91d 100644
 + * goes by the index alone.
 + */
 +#define RTW89_PCI_RX_TAG_TRUST	8
-+#define RTW89_PCI_RX_TAG_RETRY	16
++#define RTW89_PCI_RX_TAG_RETRY	100
  
 -	return 0;
 +static bool rtw89_pci_rx_tag_trusted(struct rtw89_dev *rtwdev,

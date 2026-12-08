@@ -14,15 +14,17 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
 ---
 --- a/jshn.c
 +++ b/jshn.c
-@@ -94,7 +94,10 @@
+@@ -94,7 +94,12 @@
  static void write_key_string(const char *key)
  {
  	while (*key) {
 -		putc(isalnum(*key) ? *key : '_', stdout);
-+		if (*key == '\'')
-+			fputs("'\\''", stdout);
++		unsigned char c = (unsigned char)*key;
++
++		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':')
++			putc(c, stdout);
 +		else
-+			putc(*key, stdout);
++			putc('_', stdout);
  		key++;
  	}
  }
