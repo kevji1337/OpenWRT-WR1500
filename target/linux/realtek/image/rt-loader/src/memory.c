@@ -30,8 +30,14 @@ void flush_cache(void *start_addr, size_t count)
 	 */
 
 	unsigned long lsize = 16;
-	unsigned long addr = (unsigned long)start_addr & ~(lsize - 1);
-	unsigned long aend = ((unsigned long)start_addr + count - 1) & ~(lsize - 1);
+	unsigned long addr;
+	unsigned long aend;
+
+	if (!count)
+		return;
+
+	addr = (unsigned long)start_addr & ~(lsize - 1);
+	aend = ((unsigned long)start_addr + count - 1) & ~(lsize - 1);
 
 	while (1) {
 		CACHE_OP(CACHE_HIT_INVALIDATE_I, addr);
@@ -40,6 +46,13 @@ void flush_cache(void *start_addr, size_t count)
 			break;
 		addr += lsize;
 	}
+
+	__asm__ __volatile__(
+		"	.set	push		\n"
+		"	.set	mips32r2	\n"
+		"	sync			\n"
+		"	ehb			\n"
+		"	.set	pop		\n");
 }
 
 void free(void *ptr)

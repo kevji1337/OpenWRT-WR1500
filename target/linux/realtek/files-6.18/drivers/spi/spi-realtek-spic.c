@@ -125,8 +125,12 @@ static int realtek_spic_adjust_op_size(struct spi_mem *mem,
 {
 	if (op->data.dir == SPI_MEM_DATA_IN)
 		op->data.nbytes = min_t(unsigned int, op->data.nbytes, SPIC_FIFO_SIZE);
-	else if (op->data.dir == SPI_MEM_DATA_OUT)
-		op->data.nbytes = min_t(unsigned int, op->data.nbytes, SPIC_MAX_TX_DATA);
+	else if (op->data.dir == SPI_MEM_DATA_OUT) {
+		unsigned int max_len = op->addr.nbytes ? SPIC_MAX_TX_DATA :
+							 SPIC_MAX_TX_NOADDR_DATA;
+
+		op->data.nbytes = min_t(unsigned int, op->data.nbytes, max_len);
+	}
 
 	return 0;
 }

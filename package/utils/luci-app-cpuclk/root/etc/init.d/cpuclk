@@ -22,21 +22,37 @@ stored_clock() {
 
 	sel=$((0x$(echo "$rec" | cut -c9-10)))
 	inv=$((0x$(echo "$rec" | cut -c11-12)))
-	[ $((sel + inv)) -eq 255 ] && echo $((450 + 50 * sel)) || echo 1000
+	if [ $((sel + inv)) -eq 255 ] && [ "$sel" -ge 12 ] && [ "$sel" -le 15 ]; then
+		echo $((450 + 50 * sel))
+	else
+		echo 1000
+	fi
 }
 
 write_clock() {
-	local sel
+	local sel tmp ret
 
 	if [ "$1" = 1000 ]; then
-		mtd -q erase "$PART" >/dev/null 2>&1
-		return
+		if ! mtd -q erase "$PART" >/dev/null 2>&1; then
+			logger -t cpuclk "failed to erase $PART partition"
+			return 1
+		fi
+		return 0
 	fi
 
 	sel=$((($1 - 450) / 50))
-	printf "CLKS\\$(printf %o $sel)\\$(printf %o $((255 - sel)))" > /tmp/cpuclk.rec
-	mtd -q write /tmp/cpuclk.rec "$PART" >/dev/null 2>&1
-	rm -f /tmp/cpuclk.rec
+	tmp=$(mktemp -t cpuclk.XXXXXX) || {
+		logger -t cpuclk "failed to create temp file"
+		return 1
+	}
+	printf "CLKS\\$(printf %o $sel)\\$(printf %o $((255 - sel)))" > "$tmp"
+	mtd -q write "$tmp" "$PART" >/dev/null 2>&1
+	ret=$?
+	rm -f "$tmp"
+	if [ "$ret" -ne 0 ]; then
+		logger -t cpuclk "failed to write $PART partition"
+		return 1
+	fi
 }
 
 start_service() {
@@ -64,7 +80,7 @@ start_service() {
 	1050|1100|1150|1200) ;;
 	*) clock=1000 ;;
 	esac
-	[ "$(stored_clock "$dev")" = "$clock" ] || write_clock "$clock"
+	[ "$(stored_clock "$dev")" = "$clock" ] || write_clock "$clock" || return 1
 
 	printf 'setting=%s\nrunning=%s\nfailsafe=%s\n' \
 		"$clock" "$running" "${failsafe:-0}" > "$STATUS"

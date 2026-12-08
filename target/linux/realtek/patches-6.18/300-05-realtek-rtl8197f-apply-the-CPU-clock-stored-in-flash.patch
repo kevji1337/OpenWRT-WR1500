@@ -53,7 +53,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
  #define RTL8197F_BOND_OPTION		0x000c
  #define RTL8197F_GIMR2			0x3020
  #define RTL8197F_IRR5			0x302c
-@@ -76,6 +91,203 @@ static u32 __init rtl8197f_cpu_freq(void
+@@ -76,6 +91,208 @@ static u32 __init rtl8197f_cpu_freq(void
  	return (mhz >> ((strap >> 19) & 0x3)) * 1000000;
  }
  
@@ -156,6 +156,8 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
 +	mask = BIT(args.args[0]);
 +	__raw_writel(__raw_readl(base) & ~mask, base);
 +	__raw_writel(__raw_readl(base + 0x8) & ~mask, base + 0x8);
++	__raw_readl(base + 0x8);
++	__sync();
 +
 +	held = 0;
 +	for (i = 0; i < 8; i++)
@@ -186,12 +188,13 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
 +	/* Interrupts stay off: the 24K leaves WAIT on any unmasked line */
 +	write_c0_status((status & ~(ST0_IE | ST0_IM)) | STATUSF_IP2);
 +
-+	strap = soc_r32(RTL8197F_HW_STRAP) & ~(GENMASK(20, 19) | GENMASK(18, 15));
++	strap = soc_r32(RTL8197F_HW_STRAP) & ~GENMASK(20, 14);
 +	soc_w32(strap | (sel << 15), RTL8197F_HW_STRAP);
 +
 +	__asm__ __volatile__(
 +		"	.set	push		\n"
 +		"	.set	mips32r2	\n"
++		"	sync			\n"
 +		"	ehb			\n"
 +		"	nop; nop; nop; nop	\n"
 +		"	wait			\n"
@@ -214,7 +217,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
 +{
 +	struct device_node *np, *part = NULL;
 +	unsigned int sel;
-+	u32 offset;
++	u32 offset, strap;
 +	u8 rec[8];
 +	int held;
 +
@@ -235,8 +238,10 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
 +		goto out;
 +
 +	sel = rec[4];
++	strap = soc_r32(RTL8197F_HW_STRAP);
 +	if (sel < 12 || sel > 15 ||
-+	    sel == ((soc_r32(RTL8197F_HW_STRAP) >> 15) & 0xf))
++	    (!(strap & (BIT(14) | GENMASK(20, 19))) &&
++	     sel == ((strap >> 15) & 0xf)))
 +		goto out;
 +
 +	held = rtl8197f_failsafe_held(np);
@@ -257,7 +262,7 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
  static unsigned int __init realtek_measure_hpt_freq(void)
  {
  	struct device_node *np;
-@@ -94,6 +306,7 @@ static unsigned int __init realtek_measu
+@@ -94,6 +311,7 @@ static unsigned int __init realtek_measu
  
  	/* The boot code may have set another CPU clock than the DT one */
  	if (soc_info.family == RTL8197F_FAMILY_ID) {

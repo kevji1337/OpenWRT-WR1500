@@ -243,6 +243,8 @@ static bool bdinfo_next(char **pos, char **name, char **value)
 		} else {
 			*pos = line + strlen(line);
 		}
+		if (*pos > line && end && end > line && end[-1] == '\r')
+			end[-1] = '\0';
 
 		if (!strcmp(line, BDINFO_END))
 			return false;
@@ -268,9 +270,15 @@ static bool bdinfo_next(char **pos, char **name, char **value)
 
 static bool bdinfo_complete(const char *text)
 {
-	const char *p = strstr(text, "\n" BDINFO_END);
+	const char *p;
+	size_t elen = sizeof(BDINFO_END) - 1;
 
-	return p && (p[sizeof(BDINFO_END)] == '\0' || p[sizeof(BDINFO_END)] == '\n');
+	if (strncmp(text, BDINFO_END, elen) == 0 &&
+	    (text[elen] == '\0' || text[elen] == '\n' || text[elen] == '\r'))
+		return true;
+
+	p = strstr(text, "\n" BDINFO_END);
+	return p && (p[elen + 1] == '\0' || p[elen + 1] == '\n' || p[elen + 1] == '\r');
 }
 
 static void usage(int status)
@@ -323,7 +331,7 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
-	f = fopen(input_file, "r");
+	f = fopen(input_file, "rb");
 	if (!f) {
 		fprintf(stderr, "ERROR: Failed to open %s: %s\n", input_file,
 			strerror(errno));
