@@ -189,6 +189,7 @@
 #define NAT_AGE				15
 
 struct rtl8197f_nat_netif {
+	int ifindex;
 	u8 mac[ETH_ALEN];
 	u8 ports;			/* member ports of its VLAN */
 	unsigned int refs;
@@ -243,6 +244,7 @@ struct rtl8197f_nat_rule {
 	__be32 nat_saddr, nat_daddr;	/* as sent */
 	__be16 nat_sport, nat_dport;
 	struct ethhdr eth;		/* as sent */
+	int in_ifindex, out_ifindex;
 	u8 in_mac[ETH_ALEN];		/* the router's MAC on the ingress port */
 	unsigned int in_mtu, out_mtu;
 	__be32 lan_net;			/* the subnet of the LAN host */
@@ -452,7 +454,7 @@ static int nat_vlan_write(struct rtl8197f_nat *nat, int netif, u8 ports)
 	return nat_write(nat, SW_TBL_VLAN, NAT_VID(netif), vlan, ARRAY_SIZE(vlan));
 }
 
-static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
+static int nat_netif_get(struct rtl8197f_nat *nat, int ifindex, const u8 *mac,
 			 unsigned int mtu)
 {
 	struct rtl8197f_nat_netif *netif;
@@ -464,7 +466,8 @@ static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
 		if (!netif->refs) {
 			if (idx < 0)
 				idx = i;
-		} else if (ether_addr_equal(netif->mac, mac)) {
+		} else if (netif->ifindex == ifindex &&
+			   ether_addr_equal(netif->mac, mac)) {
 			netif->refs++;
 			return i;
 		}
@@ -495,6 +498,7 @@ static int nat_netif_get(struct rtl8197f_nat *nat, const u8 *mac,
 		return ret;
 
 	netif = &nat->netif[idx];
+	netif->ifindex = ifindex;
 	ether_addr_copy(netif->mac, mac);
 	netif->ports = 0;
 	netif->refs = 1;
@@ -720,7 +724,8 @@ static int nat_nh_get_rule(struct rtl8197f_nat *nat,
 {
 	int netif, l2, extip = -1;
 
-	netif = nat_netif_get(nat, rule->eth.h_source, rule->out_mtu);
+	netif = nat_netif_get(nat, rule->out_ifindex, rule->eth.h_source,
+			      rule->out_mtu);
 	if (netif < 0)
 		return netif;
 
@@ -1081,7 +1086,8 @@ static int nat_flow_add(struct rtl8197f_nat *nat, unsigned long cookie,
 	flow->out_port = -1;
 
 	flow->extip = nat_extip_get(nat, conn->ext_ip);
-	flow->in_netif = nat_netif_get(nat, rule->in_mac, rule->in_mtu);
+	flow->in_netif = nat_netif_get(nat, rule->in_ifindex, rule->in_mac,
+				       rule->in_mtu);
 	if (flow->extip < 0 || flow->in_netif < 0) {
 		ret = flow->extip < 0 ? flow->extip : flow->in_netif;
 		goto err;
@@ -1214,7 +1220,7 @@ static int nat_rule_mangle(struct rtl8197f_nat_rule *rule,
 		 * Each MAC address comes as a 4 and a 2 byte part. The mask
 		 * keeps the bytes that the value does not set.
 		 */
-		if (act->mangle.offset > 8)
+		if (act->mangle.offset > 8 || (act->mangle.offset & 3))
 			return -EOPNOTSUPP;
 		dst = (u8 *)&rule->eth + act->mangle.offset;
 		src = (const u8 *)&act->mangle.val;
@@ -1337,12 +1343,14 @@ static int nat_rule_parse(struct rtl8197f_nat *nat, struct flow_cls_offload *cls
 
 	memset(rule, 0, sizeof(*rule));
 
-	/* Routed IPv4 TCP and UDP, without VLAN or PPPoE */
+	/* Routed IPv4 TCP and UDP, without VLAN, CVLAN or PPPoE */
 	if (!flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_META) ||
 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_CONTROL) ||
 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_BASIC) ||
 	    !flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_PORTS) ||
-	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_VLAN))
+	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_VLAN) ||
+	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_CVLAN) ||
+	    flow_rule_match_key(fr, FLOW_DISSECTOR_KEY_PPPOE))
 		return -EOPNOTSUPP;
 
 	flow_rule_match_control(fr, &control);
@@ -1401,6 +1409,8 @@ static int nat_rule_parse(struct rtl8197f_nat *nat, struct flow_cls_offload *cls
 	} else {
 		in_l3 = nat_l3_dev(dev);
 		out_l3 = nat_l3_dev(out_dev);
+		rule->in_ifindex = in_l3->ifindex;
+		rule->out_ifindex = out_l3->ifindex;
 		ether_addr_copy(rule->in_mac, in_l3->dev_addr);
 		rule->in_mtu = READ_ONCE(in_l3->mtu);
 		rule->out_mtu = READ_ONCE(out_l3->mtu);
