@@ -236,6 +236,7 @@ struct rtl8197f_eth {
 	struct work_struct reset_work;
 	struct rtl8197f_eth_stats stats;
 	bool cpu_tag;
+	bool opened;
 	struct metadata_dst *dsa_meta[RTL8197F_ETH_PORTS];
 	struct rtl8197f_nat *nat;
 
@@ -496,27 +497,38 @@ static irqreturn_t rtl8197f_eth_irq(int irq, void *data)
 static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb,
 				   u32 *w0, u32 *w3, u32 *w4, u32 *w5)
 {
-	unsigned int l3 = ETH_HLEN, l4 = skb_checksum_start_offset(skb);
-	__be16 proto = ((struct ethhdr *)skb->data)->h_proto;
+	unsigned int l3 = ETH_HLEN, hdrlen;
+	int l4 = skb_checksum_start_offset(skb);
+	__be16 proto;
 	struct tcphdr *th;
 	u8 l4proto;
 
+	if (skb_headlen(skb) < ETH_HLEN)
+		goto sw;
+
+	proto = ((struct ethhdr *)skb->data)->h_proto;
 	if (proto == htons(ETH_P_8021Q)) {
+		if (skb_headlen(skb) < VLAN_ETH_HLEN)
+			goto sw;
 		proto = ((struct vlan_ethhdr *)skb->data)->h_vlan_encapsulated_proto;
 		l3 += VLAN_HLEN;
 		*w0 |= TXD0_VLAN;
 	}
 
-	if (proto == htons(ETH_P_IP) && l4 + sizeof(struct udphdr) <= skb_headlen(skb)) {
+	if (l4 < (int)l3 || l4 + sizeof(struct udphdr) > skb_headlen(skb))
+		goto sw;
+
+	if (proto == htons(ETH_P_IP) &&
+	    l3 + sizeof(struct iphdr) <= skb_headlen(skb)) {
 		struct iphdr *iph = (struct iphdr *)(skb->data + l3);
 
-		if (l4 != l3 + iph->ihl * 4)
+		if (iph->ihl < 5 || l4 != l3 + iph->ihl * 4)
 			goto sw;
 		l4proto = iph->protocol;
 		*w3 |= TXD3_IPV4 | TXD3_IPV4_1ST | TXD3_L3CS;
 		*w5 |= FIELD_PREP(TXD5_IPV4_HLEN, iph->ihl);
 	} else if (proto == htons(ETH_P_IPV6) &&
-		   l4 + sizeof(struct udphdr) <= skb_headlen(skb)) {
+		   l3 + sizeof(struct ipv6hdr) <= skb_headlen(skb)) {
 		struct ipv6hdr *ip6h = (struct ipv6hdr *)(skb->data + l3);
 
 		if (l4 != l3 + sizeof(*ip6h))
@@ -529,6 +541,7 @@ static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb
 	}
 
 	if (l4proto == IPPROTO_TCP &&
+	    l4 + sizeof(struct tcphdr) <= skb_headlen(skb) &&
 	    skb->csum_offset == offsetof(struct tcphdr, check))
 		*w0 |= FIELD_PREP(TXD0_TYPE, PKT_TYPE_TCP);
 	else if (l4proto == IPPROTO_UDP && !skb_is_gso(skb) &&
@@ -545,7 +558,10 @@ static int rtl8197f_eth_tx_offload(struct rtl8197f_eth *eth, struct sk_buff *skb
 
 	/* The switch core only segments frames longer than one segment */
 	th = (struct tcphdr *)(skb->data + l4);
-	if (skb->len - l4 - th->doff * 4 > skb_shinfo(skb)->gso_size) {
+	hdrlen = th->doff * 4;
+	if (th->doff < 5 || l4 + hdrlen > skb->len)
+		goto sw;
+	if (skb->len - l4 - hdrlen > skb_shinfo(skb)->gso_size) {
 		*w4 |= TXD4_LSO;
 		*w5 |= FIELD_PREP(TXD5_MSS, skb_shinfo(skb)->gso_size) |
 		       FIELD_PREP(TXD5_TCP_HLEN, th->doff);
@@ -580,10 +596,16 @@ static int rtl8197f_eth_dsa_untag(struct sk_buff *skb, u32 *ports)
 		return -EINVAL;
 
 	*ports = get_unaligned_be16(tag + 6) & FIELD_MAX(TXD4_DP);
+	if (!*ports)
+		return -EINVAL;
+
+	if (skb_ensure_writable(skb, 2 * ETH_ALEN + RTL8197F_ETH_DSA_TAG_LEN))
+		return -ENOMEM;
+
 	memmove(skb->data + RTL8197F_ETH_DSA_TAG_LEN, skb->data, 2 * ETH_ALEN);
 	__skb_pull(skb, RTL8197F_ETH_DSA_TAG_LEN);
 
-	return *ports ? 0 : -EINVAL;
+	return 0;
 }
 
 static netdev_tx_t rtl8197f_eth_xmit(struct sk_buff *skb, struct net_device *ndev)
@@ -1008,6 +1030,9 @@ static int rtl8197f_eth_open(struct net_device *ndev)
 	struct rtl8197f_eth *eth = netdev_priv(ndev);
 	int ret;
 
+	if (eth->opened)
+		return 0;
+
 	ret = rtl8197f_eth_alloc_rings(eth);
 	if (ret)
 		return ret;
@@ -1017,6 +1042,7 @@ static int rtl8197f_eth_open(struct net_device *ndev)
 	rtl8197f_eth_hw_start(eth);
 	netif_carrier_on(ndev);
 	netif_start_queue(ndev);
+	eth->opened = true;
 
 	return 0;
 }
@@ -1025,9 +1051,14 @@ static int rtl8197f_eth_stop(struct net_device *ndev)
 {
 	struct rtl8197f_eth *eth = netdev_priv(ndev);
 
+	if (!eth->opened)
+		return 0;
+
+	eth->opened = false;
 	netif_stop_queue(ndev);
 	netif_carrier_off(ndev);
 	rtl8197f_eth_hw_stop(eth);
+	synchronize_irq(ndev->irq);
 	napi_disable(&eth->napi);
 	rtl8197f_eth_free_rings(eth);
 
