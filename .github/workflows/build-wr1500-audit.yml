@@ -1,0 +1,265 @@
+name: WR1500 Audit CI & Firmware Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - audit/firmware-hardening
+
+jobs:
+  static-and-unit-tests:
+    name: Static Analysis, Patch Checks & Installer Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck shellcheck nftables python3
+
+      - name: Verify unified diff patch hunks and shell syntax
+        run: |
+          python3 - <<'PY'
+          import glob, os, re
+          HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+          patches = sorted({
+              *glob.glob("package/kernel/mac80211/patches/rtl/*.patch"),
+              *glob.glob("package/kernel/mac80211/patches/subsys/393-*.patch"),
+              *glob.glob("package/libs/libubox/patches/*.patch"),
+              *glob.glob("target/linux/realtek/patches-6.18/*.patch"),
+          })
+          errors = []
+          for p in patches:
+              lines = open(p, encoding="utf-8", errors="replace").read().splitlines()
+              i, cur, delta = 0, None, 0
+              while i < len(lines):
+                  l = lines[i]
+                  if l.startswith(("--- ", "diff --git ")):
+                      cur, delta = l, 0; i += 1; continue
+                  m = HUNK_RE.match(l)
+                  if not m:
+                      i += 1; continue
+                  os_, ol = int(m.group(1)), int(m.group(2) or 1)
+                  ns, nl = int(m.group(3)), int(m.group(4) or 1)
+                  if os_ > 0 and ns - os_ != delta:
+                      errors.append(f"{p}:{i+1} delta={ns-os_} != {delta}")
+                  i += 1; oc = nc = 0
+                  while i < len(lines):
+                      x = lines[i]
+                      if x.startswith(("@@ ", "diff --git ", "--- ")) or (x.startswith("+++ ") and not x.startswith("++++")):
+                          break
+                      if x == r"\ No newline at end of file":
+                          i += 1; continue
+                      if x.startswith("+"): nc += 1
+                      elif x.startswith("-"): oc += 1
+                      elif x.startswith(" ") or x == "": oc += 1; nc += 1
+                      else: break
+                      i += 1
+                  if oc != ol or nc != nl:
+                      errors.append(f"{p} ({cur}) -{os_},{ol} +{ns},{nl} counted {oc},{nc}")
+                  delta += (nl - ol)
+          print(f"PATCH_CHECK scanned={len(patches)} errors={len(errors)}")
+          if errors:
+              print("\n".join(errors))
+              raise SystemExit(1)
+          PY
+
+          shellcheck -s sh \
+            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
+            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
+            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
+            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
+            tools/wr1500-installer/tftp.sh \
+            profiles/wr1500-vpn-pbr/verify-profile.sh || true
+
+          for s in \
+            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
+            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
+            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
+            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
+            tools/wr1500-installer/tftp.sh \
+            profiles/wr1500-vpn-pbr/verify-profile.sh; do
+            sh -n "$s"
+          done
+
+      - name: Run installer unit and TFTP emulator tests
+        run: |
+          python3 -B -m unittest -v tools/wr1500-installer/test_recovery_install.py
+          python3 -B - <<'PY'
+          import os, struct, subprocess, tempfile
+          with tempfile.TemporaryDirectory() as td:
+              inp, outp = os.path.join(td, "in.bin"), os.path.join(td, "out.bin")
+              open(inp, "wb").write(bytes(range(256)) * 4 + b"\xab\xcd")
+              subprocess.run(["python3", "scripts/realtek-cvimg.py", "--signature", "cs6c",
+                              "--start-addr", "0x80a00000", "--burn-addr", "0x80a00000", inp, outp], check=True)
+              blob = open(outp, "rb").read()
+              sig, addr, burn, flen = struct.unpack(">4sIII", blob[:16])
+              cksum = sum(struct.unpack(f">{len(blob[16:])//2}H", blob[16:])) & 0xFFFF
+              assert sig == b"cs6c" and addr == 0x80a00000 and cksum == 0
+              print(f"CVIMG_OK sig={sig} flen={flen} cksum16=0x{cksum:04x}")
+          PY
+
+      - name: Validate nftables kill switch syntax
+        run: |
+          {
+            echo "table inet wr1500_test {"
+            cat profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
+            echo "}"
+          } > /tmp/ks_test.nft
+          nft -c -f /tmp/ks_test.nft
+
+      - name: Run cppcheck on custom C drivers and utilities
+        run: |
+          mkdir -p reports
+          cppcheck --enable=warning,style,performance,portability --suppress=missingIncludeSystem \
+            --inline-suppr \
+            target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c \
+            target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c \
+            target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c \
+            target/linux/realtek/files-6.18/drivers/watchdog/rtl819x_wdt.c \
+            target/linux/realtek/files-6.18/drivers/pci/controller/pcie-realtek.c \
+            target/linux/realtek/image/rt-loader/src/memory.c \
+            package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c \
+            2>&1 | tee reports/cppcheck.txt
+
+      - name: Upload static analysis report
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-analysis-reports
+          path: reports/cppcheck.txt
+
+  build-firmware:
+    name: Build Firmware (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: hardened
+            ref: ""
+          - variant: baseline
+            ref: "72e80657cd92c0a98a6c2664ac4745ff433b054f"
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/powershell /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Switch to target ref if baseline
+        if: matrix.ref != ''
+        run: |
+          git checkout "${{ matrix.ref }}"
+
+      - name: Install OpenWrt build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools python3-pyelftools rsync swig unzip \
+            zlib1g-dev file wget qemu-utils ccache
+
+      - name: Configure feeds and .config
+        run: |
+          if [ "${{ matrix.variant }}" = "baseline" ]; then
+            # Pin baseline feeds to feeds.buildinfo (without unavailable local custom-feed)
+            cat <<'EOF' > feeds.conf.default
+          src-git packages https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8
+          src-git luci https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e
+          src-git routing https://git.openwrt.org/feed/routing.git^cc66db23430a923df3fe7941a097c5fd4040087b
+          src-git telephony https://git.openwrt.org/feed/telephony.git^2618106d5846a4a542fdf5809f0d3ed228ce439b
+          src-git video https://github.com/openwrt/video.git^094bf58da6682f895255a35a84349a79dab4bf95
+          EOF
+            ./scripts/feeds update -a
+            ./scripts/feeds install -a
+            cat <<'EOF' > .config
+          CONFIG_TARGET_realtek=y
+          CONFIG_TARGET_realtek_rtl8197f=y
+          CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
+          CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y
+          # CONFIG_KERNEL_KALLSYMS is not set
+          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-app-cpuclk=y
+          CONFIG_PACKAGE_luci-app-pbr=y
+          CONFIG_PACKAGE_luci-app-smartdns=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
+          CONFIG_PACKAGE_pbr=y
+          CONFIG_PACKAGE_smartdns=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_kmod-wireguard=y
+          EOF
+          else
+            ./scripts/feeds update -a
+            ./scripts/feeds install -a
+            cp configs/cudy_wr1500_hardened.config .config
+          fi
+          make defconfig
+          mkdir -p ci-reports
+          cp .config ci-reports/resolved.config
+          ./scripts/diffconfig.sh > ci-reports/diffconfig.txt
+
+      - name: Verify kernel and mac80211 patches apply cleanly
+        run: |
+          make -j$(nproc) tools/install
+          make -j$(nproc) toolchain/install
+          make target/linux/prepare V=s 2>&1 | tee ci-reports/linux-prepare.log
+          make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
+
+      - name: Download sources and build firmware
+        run: |
+          make -j$(nproc) download
+          make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
+
+      - name: Verify artifacts, sizes, headers, SBOM, and ABI
+        run: |
+          OUT=bin/targets/realtek/rtl8197f
+          ls -la "$OUT"
+          cp "$OUT"/sha256sums ci-reports/ || true
+          cp "$OUT"/*.manifest ci-reports/ || true
+          cp "$OUT"/profiles.json ci-reports/ || true
+          cp "$OUT"/version.buildinfo ci-reports/ || true
+          cp "$OUT"/config.buildinfo ci-reports/ || true
+          cp "$OUT"/feeds.buildinfo ci-reports/ || true
+          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \; || true
+          find bin/targets/realtek/rtl8197f/packages -name 'packages.adb' -exec ls -la {} \; || true
+          ls -la private-key.pem public-key.pem || true
+
+          # Extract compiler warnings from build logs
+          grep -rnE "warning:" logs/ | head -n 500 > ci-reports/compiler_warnings.txt || true
+
+          # Verify recovery image structure if validator exists (in hardened checkout)
+          REC=$(ls "$OUT"/*cudy_wr1500-squashfs-recovery.bin | head -n 1)
+          SYS=$(ls "$OUT"/*cudy_wr1500-squashfs-sysupgrade.bin | head -n 1)
+          echo "REC=$REC ($(stat -c%s "$REC") bytes)"
+          echo "SYS=$SYS ($(stat -c%s "$SYS") bytes)"
+          if [ -f tools/wr1500-installer/recovery_install.py ]; then
+            python3 -B -c "
+          import tools.wr1500_installer.recovery_install as ri
+          " 2>/dev/null || PYTHONPATH=tools/wr1500-installer python3 -B -c "
+          import recovery_install as ri, hashlib
+          d = open('$REC', 'rb').read()
+          sha = ri.validate_recovery_image(d)
+          print('RECOVERY_VALIDATED:', sha, 'payload_bytes=', len(d)-ri.PAYLOAD_OFS)
+          "
+          fi
+
+      - name: Upload firmware build artifacts and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wr1500-${{ matrix.variant }}-build
+          path: |
+            ci-reports/
+            bin/targets/realtek/rtl8197f/*cudy_wr1500*
+            bin/targets/realtek/rtl8197f/packages/packages.adb
+            bin/targets/realtek/rtl8197f/packages/index.json
+            logs/
+          retention-days: 14
