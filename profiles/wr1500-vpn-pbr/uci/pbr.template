@@ -1,0 +1,40 @@
+# Sanitized UCI template for /etc/config/pbr and /etc/config/dhcp (dnsmasq-full nftset)
+
+# --- /etc/config/pbr ---
+config pbr 'config'
+	option enabled '1'
+	option strict_enforcement '1'
+	option resolver_set 'dnsmasq.nftset'
+	option ipv6_enabled '0'
+	list ignored_interface 'vpnserver'
+	option nft_rule_counter '1'
+
+# Route explicit BY/RU static CIDRs directly via WAN (pppoe-wan)
+config policy
+	option name 'BY_RU_Direct_Subnets'
+	option dest_addr '/etc/pbr/by_ru_subnets.txt'
+	option interface 'wan'
+	option enabled '1'
+
+# Route dynamically resolved BY/RU domains directly via WAN (requires dnsmasq-full -DHAVE_NFTSET)
+config policy
+	option name 'BY_RU_Direct_Domains'
+	option dest_addr 'by ru'
+	option interface 'wan'
+	option enabled '1'
+
+# Route all remaining LAN traffic via WireGuard (wg0); strict_enforcement prevents WAN fallback
+config policy
+	option name 'Default_All_Via_WG'
+	option src_addr '192.168.1.0/24'
+	option interface 'wg0'
+	option enabled '1'
+
+# --- /etc/config/dhcp (dnsmasq-full split-DNS + nftset) ---
+# Ensure dnsmasq does NOT read upstream resolv.conf from PPPoE and binds VPN DNS by default:
+#   uci set dhcp.@dnsmasq[0].noresolv='1'
+#   uci add_list dhcp.@dnsmasq[0].server='<VPN_INTERNAL_DNS_IP>'
+#   uci add_list dhcp.@dnsmasq[0].server='/by/<DIRECT_BY_RU_DNS_IP>'
+#   uci add_list dhcp.@dnsmasq[0].server='/ru/<DIRECT_BY_RU_DNS_IP>'
+#   uci add_list dhcp.@dnsmasq[0].nftset='/by/4#inet#fw4#bypass_dns_v4'
+#   uci add_list dhcp.@dnsmasq[0].nftset='/ru/4#inet#fw4#bypass_dns_v4'

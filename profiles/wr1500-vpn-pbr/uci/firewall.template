@@ -1,0 +1,54 @@
+# Sanitized UCI template additions for /etc/config/firewall
+# Ensures no flow offloading bypass, WireGuard zone, forced DNS redirect, and DoT block.
+
+config defaults
+	option synflood_protect '1'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option flow_offloading '0'
+	option flow_offloading_hw '0'
+
+config zone
+	option name 'wan'
+	list network 'wan'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '1'
+	option mtu_fix '1'
+
+config zone
+	option name 'vpn'
+	list network 'wg0'
+	option input 'REJECT'
+	option output 'ACCEPT'
+	option forward 'REJECT'
+	option masq '1'
+	option mtu_fix '1'
+
+config forwarding
+	option src 'lan'
+	option dest 'vpn'
+
+config forwarding
+	option src 'lan'
+	option dest 'wan'
+
+# Force all LAN DNS (port 53) to router dnsmasq-full (prevents LAN DNS leaks)
+config redirect 'force_dns_lan'
+	option name 'Force-DNS-to-Router'
+	option src 'lan'
+	option proto 'tcp udp'
+	option src_dport '53'
+	option dest_port '53'
+	option target 'DNAT'
+
+# Block external DNS-over-TLS (port 853) from bypassing router DNS classification
+config rule 'block_dot_lan'
+	option name 'Block-External-DoT'
+	option src 'lan'
+	option dest '*'
+	option proto 'tcp udp'
+	option dest_port '853'
+	option target 'REJECT'

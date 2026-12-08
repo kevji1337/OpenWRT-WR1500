@@ -1,0 +1,34 @@
+# Sanitized UCI template for /etc/config/network (PPPoE WAN + WireGuard client)
+# Replace all <PLACEHOLDER> values locally on the router. NEVER commit real secrets.
+
+config interface 'wan'
+	option device 'wan'
+	option proto 'pppoe'
+	option username '<PPPOE_USERNAME>'
+	option password '<PPPOE_PASSWORD>'
+	option peerdns '0'
+	option ipv6 '0'
+	option keepalive '5 5'
+
+# Remove or disable wan6 to avoid dual-stack IPv6 leaks bypassing WireGuard
+config interface 'wan6'
+	option device 'wan'
+	option proto 'none'
+	option auto '0'
+
+config interface 'wg0'
+	option proto 'wireguard'
+	option private_key '<WG_CLIENT_PRIVATE_KEY>'
+	list addresses '<WG_CLIENT_IPV4_CIDR>'
+	option mtu '1420'
+	option auto '1'
+
+config wireguard_wg0
+	option description 'EU VPS Peer'
+	option public_key '<WG_SERVER_PUBLIC_KEY>'
+	option preshared_key '<WG_PRESHARED_KEY_OR_REMOVE>'
+	option endpoint_host '<WG_SERVER_STATIC_IPV4>'
+	option endpoint_port '<WG_SERVER_UDP_PORT>'
+	list allowed_ips '0.0.0.0/0'
+	option route_allowed_ips '0'
+	option persistent_keepalive '25'
