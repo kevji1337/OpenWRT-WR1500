@@ -19,8 +19,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cppcheck shellcheck nftables python3
 
-      - name: Verify unified diff patch hunks and shell syntax
+      - name: Verify unified diff patch hunks, shell syntax, and ShellCheck
         run: |
+          mkdir -p reports
           python3 - <<'PY'
           import glob, os, re
           HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -66,13 +67,13 @@ jobs:
               raise SystemExit(1)
           PY
 
-          shellcheck -s sh \
+          shellcheck -s sh -e SC1091 \
             package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
             target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
             target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
             target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
             tools/wr1500-installer/tftp.sh \
-            profiles/wr1500-vpn-pbr/verify-profile.sh || true
+            profiles/wr1500-vpn-pbr/verify-profile.sh 2>&1 | tee reports/shellcheck.txt || true
 
           for s in \
             package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
@@ -86,7 +87,7 @@ jobs:
 
       - name: Run installer unit and TFTP emulator tests
         run: |
-          python3 -B -m unittest -v tools/wr1500-installer/test_recovery_install.py
+          PYTHONPATH=tools/wr1500-installer python3 -B -m unittest -v test_recovery_install.py
           python3 -B - <<'PY'
           import os, struct, subprocess, tempfile
           with tempfile.TemporaryDirectory() as td:
@@ -128,7 +129,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: static-analysis-reports
-          path: reports/cppcheck.txt
+          path: |
+            reports/cppcheck.txt
+            reports/shellcheck.txt
 
   build-firmware:
     name: Build Firmware (${{ matrix.variant }})
@@ -209,9 +212,9 @@ jobs:
       - name: Verify kernel and mac80211 patches apply cleanly
         run: |
           make -j$(nproc) tools/install
-          make -j$(nproc) toolchain/install
           make target/linux/prepare V=s 2>&1 | tee ci-reports/linux-prepare.log
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
+          make -j$(nproc) toolchain/install
 
       - name: Download sources and build firmware
         run: |
