@@ -59,9 +59,9 @@ index 622d710..ba2eeca 100644
 +	debugfs_create_u32("total_limit", 0600, psd, &local->ps_buf.total_limit);
 +	debugfs_create_u32("bytes_limit", 0600, psd, &local->ps_buf.bytes_limit);
 +	debugfs_create_atomic_t("bytes", 0400, psd, &local->ps_buf.bytes);
-+	debugfs_create_u32("dropped", 0400, psd, &local->ps_buf.dropped);
-+	debugfs_create_u32("purged", 0400, psd, &local->ps_buf.purged);
-+	debugfs_create_u32("expired", 0400, psd, &local->ps_buf.expired);
++	debugfs_create_atomic_t("dropped", 0400, psd, &local->ps_buf.dropped);
++	debugfs_create_atomic_t("purged", 0400, psd, &local->ps_buf.purged);
++	debugfs_create_atomic_t("expired", 0400, psd, &local->ps_buf.expired);
 +
  	statsd = debugfs_create_dir("statistics", phyd);
  
@@ -102,7 +102,7 @@ index 551eb2d..756171b 100644
 +		/* frames dropped for the limit per AC, for the others,
 +		 * and after STA_TX_BUFFER_EXPIRE
 +		 */
-+		u32 dropped, purged, expired;
++		atomic_t dropped, purged, expired;
 +	} ps_buf;
  
  	bool pspolling;
@@ -159,7 +159,7 @@ index b5b9994..b5ecf14 100644
  		local->total_ps_buffered--;
 +		atomic_sub(skb->truesize, &sta->ps_tx_buf_bytes);
 +		atomic_sub(skb->truesize, &local->ps_buf.bytes);
-+		local->ps_buf.expired++;
++		atomic_inc(&local->ps_buf.expired);
  		ps_dbg(sta->sdata, "Buffered frame expired (STA %pM)\n",
  		       sta->sta.addr);
  		ieee80211_free_txskb(&local->hw, skb);
@@ -243,24 +243,30 @@ index f55c0c1..a181a1b 100644
  /* This function is called whenever the AP is about to exceed the maximum limit
   * of buffered frames for power saving STAs. This situation should not really
   * happen often during normal operation, so dropping the oldest buffered packet
-@@ -363,6 +372,8 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
+@@ -363,6 +372,14 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
++			unsigned long flags;
++
++			spin_lock_irqsave(&sta->ps_lock, flags);
  			skb = skb_dequeue(&sta->ps_tx_buf[ac]);
  			total += skb_queue_len(&sta->ps_tx_buf[ac]);
  			if (skb) {
 +				atomic_sub(skb->truesize, &sta->ps_tx_buf_bytes);
 +				atomic_sub(skb->truesize, &local->ps_buf.bytes);
++			}
++			spin_unlock_irqrestore(&sta->ps_lock, flags);
++			if (skb) {
  				purged++;
  				ieee80211_free_txskb(&local->hw, skb);
  				break;
-@@ -371,6 +382,7 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
+@@ -371,6 +388,7 @@ static void purge_old_ps_buffers(struct ieee80211_local *local)
  	}
  
  	local->total_ps_buffered = total;
-+	local->ps_buf.purged += purged;
++	atomic_add(purged, &local->ps_buf.purged);
  	ps_dbg_hw(&local->hw, "PS buffers full - purged %d frames\n", purged);
  }
  
-@@ -424,7 +436,7 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
+@@ -424,7 +442,7 @@ ieee80211_tx_h_multicast_ps_buf(struct ieee80211_tx_data *tx)
  		return TX_CONTINUE;
  
  	/* buffered in mac80211 */
@@ -269,7 +275,7 @@ index f55c0c1..a181a1b 100644
  		purge_old_ps_buffers(tx->local);
  
  	if (skb_queue_len(&ps->bc_buf) >= AP_MAX_BC_BUFFER) {
-@@ -479,7 +491,7 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
+@@ -479,7 +497,7 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
  
  		ps_dbg(sta->sdata, "STA %pM aid %d: PS buffer for AC %d\n",
  		       sta->sta.addr, sta->sta.aid, ac);
@@ -278,7 +284,7 @@ index f55c0c1..a181a1b 100644
  			purge_old_ps_buffers(tx->local);
  
  		/* sync with ieee80211_sta_ps_deliver_wakeup */
-@@ -496,15 +508,22 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
+@@ -496,15 +514,22 @@ ieee80211_tx_h_unicast_ps_buf(struct ieee80211_tx_data *tx)
  			return TX_CONTINUE;
  		}
  
@@ -291,7 +297,7 @@ index f55c0c1..a181a1b 100644
  			       sta->sta.addr, ac);
 +			atomic_sub(old->truesize, &sta->ps_tx_buf_bytes);
 +			atomic_sub(old->truesize, &local->ps_buf.bytes);
-+			local->ps_buf.dropped++;
++			atomic_inc(&local->ps_buf.dropped);
  			ieee80211_free_txskb(&local->hw, old);
  		} else
  			tx->local->total_ps_buffered++;
