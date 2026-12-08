@@ -6,6 +6,14 @@ on:
     branches:
       - audit/firmware-hardening
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOWNLOAD_MIRROR: https://sources.cdn.openwrt.org
+  CURL_OPTIONS: "--speed-time 20 --speed-limit 51200 --silent --show-error"
+
 jobs:
   static-and-unit-tests:
     name: Static Analysis, Patch Checks & Installer Tests
@@ -87,7 +95,7 @@ jobs:
 
       - name: Run installer unit and TFTP emulator tests
         run: |
-          PYTHONPATH=tools/wr1500-installer python3 -B -m unittest -v test_recovery_install.py
+          python3 -B -m unittest discover -s tools/wr1500-installer -v
           python3 -B - <<'PY'
           import os, struct, subprocess, tempfile
           with tempfile.TemporaryDirectory() as td:
@@ -161,6 +169,21 @@ jobs:
         run: |
           git checkout "${{ matrix.ref }}"
 
+      - name: Restore OpenWrt cache (dl, ccache, host tools & toolchain)
+        uses: actions/cache@v4
+        with:
+          path: |
+            dl
+            .ccache
+            staging_dir/host
+            staging_dir/hostpkg
+            staging_dir/toolchain-*
+            staging_dir/stamp
+          key: openwrt-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
+          restore-keys: |
+            openwrt-${{ matrix.variant }}-
+            openwrt-hardened-
+
       - name: Install OpenWrt build dependencies
         run: |
           sudo apt-get update
@@ -204,19 +227,33 @@ jobs:
             ./scripts/feeds install -a
             cp configs/cudy_wr1500_hardened.config .config
           fi
+          echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           mkdir -p ci-reports
           cp .config ci-reports/resolved.config
           ./scripts/diffconfig.sh > ci-reports/diffconfig.txt
 
+      - name: Build host tools (tools/install)
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          make -j$(nproc) tools/install
+
       - name: Verify kernel and mac80211 patches apply cleanly
         run: |
-          make -j$(nproc) tools/install
           make target/linux/prepare V=s 2>&1 | tee ci-reports/linux-prepare.log
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
+
+      - name: Build cross-toolchain (toolchain/install)
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: |
           make -j$(nproc) toolchain/install
 
       - name: Download sources and build firmware
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
           make -j$(nproc) download
           make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
