@@ -16,8 +16,8 @@ define Package/wr1500-vpn
   TITLE:=Unified WireGuard Split-Tunneling and Fail-Closed Kill Switch
   PKGARCH:=all
   DEPENDS:=+kmod-wireguard +wireguard-tools +dnsmasq-full +ip-full \
-	+kmod-nft-core +kmod-nf-nat +nftables-json +ucode +ucode-mod-fs \
-	+ucode-mod-uci +kmod-nf-conntrack
+	+kmod-nft-core +kmod-nft-nat +kmod-nf-nat +nftables-json +ucode \
+	+ucode-mod-fs +ucode-mod-uci +kmod-nf-conntrack
 endef
 
 define Package/wr1500-vpn/description

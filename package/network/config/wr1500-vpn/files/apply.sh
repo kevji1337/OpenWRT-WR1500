@@ -820,7 +820,7 @@ mv "$DNS_NEW" "$DNSMASQ_OUT"
 # Configure Linux policy routing (table 100 = VPN, table 200 = WAN)
 if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 	# Clean prior managed rules
-	for p in 90 100 101 110 111; do
+	for p in 80 85 86 90 100 101 110 111 120 121; do
 		while ip rule del pref "$p" 2>/dev/null; do :; done
 	done
 
@@ -829,19 +829,45 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 	fi
 
 	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
+		# Preserve connected subnet routes (LAN, WG subnet, WAN link) without default 0/0
+		if ! ip rule add pref 80 lookup main suppress_prefixlength 0 2>/dev/null; then
+			ip rule add pref 80 to "${LAN_NET4:-192.168.1.0/24}" lookup main 2>/dev/null || true
+			ip route show table main 2>/dev/null | awk '$1 != "default" && $1 ~ /^[0-9]+\./ {print $1}' | while read -r _cnet; do
+				ip rule add pref 80 to "$_cnet" lookup main 2>/dev/null || true
+			done
+		fi
+		if [ "$MODE" = "split" ]; then
+			if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
+				ip rule add pref 85 to "$DIRECT_DNS" iif lo lookup 200 2>/dev/null || true
+			fi
+			while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
+				[ "$_type" = "ipv4" ] || continue
+				[ "$_proto" = "any" ] && [ -z "$_dport" ] && [ -z "$_src" ] && [ -z "$_mac" ] || continue
+				case "$_act" in
+					block)  ip rule add pref 86 to "$_val" iif lo blackhole 2>/dev/null || true ;;
+					vpn)    ip rule add pref 86 to "$_val" iif lo lookup 100 2>/dev/null || true ;;
+					direct) ip rule add pref 86 to "$_val" iif lo lookup 200 2>/dev/null || true ;;
+				esac
+			done < "$SORTED_TSV"
+		fi
+
 		ip rule add pref 100 fwmark 0x00100000/0x00300000 lookup 100 2>/dev/null || true
 		# Fail-closed stopgap: if WG is down (table 100 empty), prohibit immediately; never reach main!
 		ip rule add pref 101 fwmark 0x00100000/0x00300000 prohibit 2>/dev/null || true
 		ip rule add pref 110 fwmark 0x00200000/0x00300000 lookup 200 2>/dev/null || true
 		ip rule add pref 111 fwmark 0x00200000/0x00300000 prohibit 2>/dev/null || true
+		# Default router-local outbound traffic (iif lo) to VPN table 100, fail-closed prohibit before main!
+		ip rule add pref 120 iif lo lookup 100 2>/dev/null || true
+		ip rule add pref 121 iif lo prohibit 2>/dev/null || true
 
 		# Populate table 100 ONLY if wg interface is UP
 		if ip link show dev "$WG_IF" 2>/dev/null | grep -q 'UP'; then
 			ip route replace default dev "$WG_IF" table 100 2>/dev/null || true
+			ip route flush cache 2>/dev/null || true
 			if command -v wg >/dev/null 2>&1; then
 				wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
 				# Reset stale kernel peer endpoint dst_cache / src4 on WAN IP changes
-				wg show "$WG_IF" endpoints 2>/dev/null | while IFS="$(printf '\t')" read -r _pk _ep; do
+				wg show "$WG_IF" endpoints 2>/dev/null | while read -r _pk _ep; do
 					[ -n "$_pk" ] && [ -n "$_ep" ] && [ "$_ep" != "(none)" ] && \
 						wg set "$WG_IF" peer "$_pk" endpoint "$_ep" 2>/dev/null || true
 				done

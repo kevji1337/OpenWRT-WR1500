@@ -385,26 +385,10 @@ def run_all(report_json_path):
         def s01():
             v = lab.probe_http("203.0.113.80")
             d = lab.probe_http("198.51.100.80")
-            dbg = ""
-            ns_exec("ns_router", "nft add table inet dbg_trace && nft add chain inet dbg_trace out '{ type filter hook output priority -300; }' && nft add rule inet dbg_trace out ip daddr 203.0.113.80 meta nftrace set 1", check=False)
-            p_tr = ns_popen("ns_router", "exec nft monitor trace")
-            p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s01_wg.pcap")
-            p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s01_w0.pcap")
-            time.sleep(0.2)
             r = lab.probe_http("203.0.113.80", ns="ns_router")
-            p_tr.terminate(); tr_out = p_tr.communicate(timeout=2)[0]
-            p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
-            p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
-            ns_exec("ns_router", "nft delete table inet dbg_trace", check=False)
+            dbg = ""
             if not (r[0] and "OK:vps" in r[1]):
-                wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_wg.pcap", check=False).stdout.strip()
-                w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_w0.pcap", check=False).stdout.strip()
-                so_mark_ok = ns_exec("ns_router", "python3 -c \"import socket; s=socket.socket(); s.settimeout(1.5); s.setsockopt(socket.SOL_SOCKET, 36, 0x100000); s.connect(('203.0.113.80', 80)); s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n'); print(repr(s.recv(256)))\"", check=False).stdout.strip()
-                ipt_ok = ns_exec("ns_router", "nft flush table ip wr1500_vpn_route4; iptables -t mangle -A OUTPUT -d 203.0.113.80 -j MARK --set-mark 0x00100000 2>&1 || true; curl -sS --max-time 1.2 http://203.0.113.80/ 2>&1 || true; iptables -t mangle -D OUTPUT -d 203.0.113.80 -j MARK --set-mark 0x00100000 2>/dev/null || true", check=False).stdout.strip()
-                iif_ok = ns_exec("ns_router", "ip rule add pref 80 lookup main suppress_prefixlength 0 && ip rule add pref 120 iif lo lookup 100 && curl -sS --max-time 1.2 http://203.0.113.80/ 2>&1 || true; ip rule del pref 80 2>/dev/null || true; ip rule del pref 120 2>/dev/null || true", check=False).stdout.strip()
-                dbg = f"IPT:\n{ipt_ok}\nIIF_LO:\n{iif_ok}\nSO_MARK_TEST:\n{so_mark_ok}\nWG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}"
-                print("S01_DBG:", dbg)
-                lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
+                dbg = ns_exec("ns_router", "ip rule; ip route show table 100; wg show wg0", check=False).stdout.strip()
             ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
             return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
         rec("S01", "Normal WireGuard operation", "VPN via vps, DIRECT via wan, router output via vps/wan", s01)
@@ -532,9 +516,13 @@ def run_all(report_json_path):
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80")
             ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
-            # Simulate netifd ifupdate hotplug event on WAN IP change (refreshes WG peer endpoint dst_cache)
-            ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True)
+            hp_out = ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True).stdout.strip()
             ok_v, err_v = lab.probe_http("203.0.113.80")
+            if not ok_v:
+                print("S12_FAIL_DBG:", hp_out, ns_exec("ns_router", "wg show wg0; ip -br addr; ip route show table 200; ip rule", check=False).stdout.strip())
+                # Probe once more after explicit wg set + 0.2s
+                ns_exec("ns_router", f"wg set wg0 peer {lab.v_pub} endpoint 198.51.100.10:51820", check=False)
+                print("S12_RETRY_EXPLICIT:", lab.probe_http("203.0.113.80"))
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
             ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
