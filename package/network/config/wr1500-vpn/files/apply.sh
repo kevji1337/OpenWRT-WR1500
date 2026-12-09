@@ -818,14 +818,22 @@ cp "$NFT_NEW" "$RUN_DIR/ruleset.nft"
 mv "$DNS_NEW" "$DNSMASQ_OUT"
 
 # Configure Linux policy routing (table 100 = VPN, table 200 = WAN)
+ensure_ip_rule() {
+	_pref="$1"
+	shift
+	ip rule show pref "$_pref" 2>/dev/null | grep -q . || ip rule add pref "$_pref" "$@" 2>/dev/null || true
+}
+
 if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
-	# Clean prior managed rules
-	for p in 80 85 86 90 100 101 110 111 120 121; do
+	# Clean dynamic IP/subnet rules (keep static fwmark/default kill-switch rules atomic during reload)
+	for p in 80 85 86; do
 		while ip rule del pref "$p" 2>/dev/null; do :; done
 	done
 
 	if [ "$ENABLED" = "1" ]; then
-		ip rule add pref 90 fwmark 0x00300000/0x00300000 blackhole 2>/dev/null || true
+		ensure_ip_rule 90 fwmark 0x00300000/0x00300000 blackhole
+	else
+		while ip rule del pref 90 2>/dev/null; do :; done
 	fi
 
 	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
@@ -853,34 +861,7 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 			done < "$SORTED_TSV"
 		fi
 
-		ip rule add pref 100 fwmark 0x00100000/0x00300000 lookup 100 2>/dev/null || true
-		# Fail-closed stopgap: if WG is down (table 100 empty), prohibit immediately; never reach main!
-		ip rule add pref 101 fwmark 0x00100000/0x00300000 prohibit 2>/dev/null || true
-		ip rule add pref 110 fwmark 0x00200000/0x00300000 lookup 200 2>/dev/null || true
-		ip rule add pref 111 fwmark 0x00200000/0x00300000 prohibit 2>/dev/null || true
-		# Default router-local outbound traffic (iif lo) to VPN table 100, fail-closed prohibit before main!
-		ip rule add pref 120 iif lo lookup 100 2>/dev/null || true
-		ip rule add pref 121 iif lo prohibit 2>/dev/null || true
-
-		# Populate table 100 ONLY if wg interface is UP
-		if ip link show dev "$WG_IF" 2>/dev/null | grep -q 'UP'; then
-			ip route replace default dev "$WG_IF" table 100 2>/dev/null || true
-			ip route flush cache 2>/dev/null || true
-			if command -v wg >/dev/null 2>&1; then
-				wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
-				# Reset stale kernel peer endpoint dst_cache / src4 on WAN hotplug events
-				if [ "$ACTION" = "hotplug" ]; then
-					wg show "$WG_IF" endpoints 2>/dev/null | while read -r _pk _ep; do
-						[ -n "$_pk" ] && [ -n "$_ep" ] && [ "$_ep" != "(none)" ] && \
-							wg set "$WG_IF" peer "$_pk" endpoint "$_ep" 2>/dev/null || true
-					done
-				fi
-			fi
-		else
-			ip route flush table 100 2>/dev/null || true
-		fi
-
-		# Populate table 200 for active WAN device
+		# Populate table 200 for active WAN device BEFORE arming iif lo prohibit/fwmark rules
 		wan_dev_live=""
 		for cand in $WAN_DEVS_CLEAN; do
 			if ip link show dev "$cand" 2>/dev/null | grep -q 'UP'; then
@@ -898,7 +879,35 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 		else
 			ip route flush table 200 2>/dev/null || true
 		fi
+
+		# Populate table 100 ONLY if wg interface is UP
+		if ip link show dev "$WG_IF" 2>/dev/null | grep -q 'UP'; then
+			ip route replace default dev "$WG_IF" table 100 2>/dev/null || true
+			ip route flush cache 2>/dev/null || true
+			if command -v wg >/dev/null 2>&1; then
+				wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
+				# Reset stale kernel peer endpoint dst_cache / src4 on WAN IP or device changes
+				wg show "$WG_IF" endpoints 2>/dev/null | while read -r _pk _ep; do
+					[ -n "$_pk" ] && [ -n "$_ep" ] && [ "$_ep" != "(none)" ] && \
+						wg set "$WG_IF" peer "$_pk" endpoint "$_ep" 2>/dev/null || true
+				done
+			fi
+		else
+			ip route flush table 100 2>/dev/null || true
+		fi
+
+		ensure_ip_rule 100 fwmark 0x00100000/0x00300000 lookup 100
+		# Fail-closed stopgap: if WG is down (table 100 empty), prohibit immediately; never reach main!
+		ensure_ip_rule 101 fwmark 0x00100000/0x00300000 prohibit
+		ensure_ip_rule 110 fwmark 0x00200000/0x00300000 lookup 200
+		ensure_ip_rule 111 fwmark 0x00200000/0x00300000 prohibit
+		# Default router-local outbound traffic (iif lo) to VPN table 100, fail-closed prohibit before main!
+		ensure_ip_rule 120 iif lo lookup 100
+		ensure_ip_rule 121 iif lo prohibit
 	else
+		for p in 100 101 110 111 120 121; do
+			while ip rule del pref "$p" 2>/dev/null; do :; done
+		done
 		ip route flush table 100 2>/dev/null || true
 		ip route flush table 200 2>/dev/null || true
 	fi
