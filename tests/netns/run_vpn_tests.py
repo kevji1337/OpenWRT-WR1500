@@ -459,7 +459,9 @@ def run_all(report_json_path):
             for _ in range(3):
                 assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
             cnt, dump = lab.stop_wan_capture(cap, pcap)
-            ok_v, _ = lab.probe_http("203.0.113.80")
+            ok_v, err_v = lab.probe_http("203.0.113.80")
+            if not ok_v:
+                print("S07_DBG:", err_v, ns_exec("ns_router", "ip route show table 100; ip route show table 200; ip rule; wg show wg0", check=False).stdout.strip())
             return (ok_v and cnt == 0), f"reloaded={ok_v} leaks={cnt}", dump or "0 leaks"
         rec("S07", "Policy engine restarted", "0 packet leaks across atomic reloads", s07)
 
@@ -515,14 +517,18 @@ def run_all(report_json_path):
         # S12
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80")
+            p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s12_w0.pcap 'port 51820'")
+            p_vw = ns_popen("ns_vps", f"exec tcpdump -U -nn -i v_vps -w {lab.tmpdir}/s12_vp.pcap 'port 51820'")
+            time.sleep(0.2)
             ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
             hp_out = ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True).stdout.strip()
             ok_v, err_v = lab.probe_http("203.0.113.80")
+            p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
+            p_vw.send_signal(signal.SIGINT); p_vw.wait(timeout=2)
             if not ok_v:
-                print("S12_FAIL_DBG:", hp_out, ns_exec("ns_router", "wg show wg0; ip -br addr; ip route show table 200; ip rule", check=False).stdout.strip())
-                # Probe once more after explicit wg set + 0.2s
-                ns_exec("ns_router", f"wg set wg0 peer {lab.v_pub} endpoint 198.51.100.10:51820", check=False)
-                print("S12_RETRY_EXPLICIT:", lab.probe_http("203.0.113.80"))
+                w0_d = run(f"tcpdump -nn -r {lab.tmpdir}/s12_w0.pcap", check=False).stdout.strip()
+                vp_d = run(f"tcpdump -nn -r {lab.tmpdir}/s12_vp.pcap", check=False).stdout.strip()
+                print("S12_FAIL_DBG:", hp_out, "\nW0:\n", w0_d, "\nVPS:\n", vp_d, "\nVPS_WG:\n", ns_exec("ns_vps", "wg show wg0", check=False).stdout.strip())
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
             ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
