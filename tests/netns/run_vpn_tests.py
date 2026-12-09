@@ -473,10 +473,10 @@ def run_all(report_json_path):
             if not ok_v:
                 wg_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_wg.pcap", check=False).stdout.strip()
                 w0_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_w0.pcap", check=False).stdout.strip()
-                t1 = ns_exec("ns_router", "ip route show table main; ip route get 198.51.100.10 mark 0x200000; ip route get 203.0.113.80 mark 0x100000 iif br_lan", check=False).stdout.strip()
-                ns_exec("ns_router", "ip rule del pref 80; ip rule del pref 120; ip rule del pref 121", check=False)
+                t1 = ns_exec("ns_router", "ip route show table main; ip rule", check=False).stdout.strip()
+                ns_exec("ns_router", "ip rule del pref 120; ip rule del pref 121", check=False)
                 t2_ok, t2_out = lab.probe_http("203.0.113.80")
-                print("S07_DBG:", err_v, "\nROUTES:\n", t1, "\nS07_WG:\n", wg_d, "\nS07_W0:\n", w0_d, "\nWITHOUT_80_120:", t2_ok, t2_out)
+                print("S07_DBG:", err_v, "\nROUTES:\n", t1, "\nS07_WG:\n", wg_d, "\nS07_W0:\n", w0_d, "\nWITHOUT_120:", t2_ok, t2_out)
                 lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             return (ok_v and cnt == 0), f"reloaded={ok_v} leaks={cnt}", dump or "0 leaks"
         rec("S07", "Policy engine restarted", "0 packet leaks across atomic reloads", s07)

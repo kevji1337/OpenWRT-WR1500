@@ -829,13 +829,11 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 	fi
 
 	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
-		# Preserve connected subnet routes (LAN, WG subnet, WAN link) without default 0/0
-		if ! ip rule add pref 80 lookup main suppress_prefixlength 0 2>/dev/null; then
-			ip rule add pref 80 to "${LAN_NET4:-192.168.1.0/24}" lookup main 2>/dev/null || true
-			ip route show table main 2>/dev/null | awk '$1 != "default" && $1 ~ /^[0-9]+\./ {print $1}' | while read -r _cnet; do
-				ip rule add pref 80 to "$_cnet" lookup main 2>/dev/null || true
-			done
-		fi
+		# Preserve connected LAN & WG tunnel subnets before router-default VPN policy
+		ip rule add pref 80 to "${LAN_NET4:-192.168.1.0/24}" iif lo lookup main 2>/dev/null || true
+		ip -4 route show dev "$WG_IF" proto kernel scope link 2>/dev/null | awk '$1 ~ /^[0-9]+\./ {print $1}' | while read -r _wgnet; do
+			ip rule add pref 80 to "$_wgnet" iif lo lookup main 2>/dev/null || true
+		done
 		if [ "$MODE" = "split" ]; then
 			if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
 				ip rule add pref 85 to "$DIRECT_DNS" iif lo lookup 200 2>/dev/null || true
