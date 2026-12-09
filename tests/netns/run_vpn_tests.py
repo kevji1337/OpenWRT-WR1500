@@ -383,12 +383,27 @@ def run_all(report_json_path):
 
         # S01
         def s01():
+            p_wisp = ns_popen("ns_wan", f"exec tcpdump -U -nn -i wan_isp -w {lab.tmpdir}/s01_wisp.pcap 'udp port 51820 or icmp'")
+            p_vvps = ns_popen("ns_vps", f"exec tcpdump -U -nn -i v_vps -w {lab.tmpdir}/s01_vvps.pcap 'udp port 51820 or icmp'")
+            time.sleep(0.15)
             v = lab.probe_http("203.0.113.80")
             d = lab.probe_http("198.51.100.80")
             r = lab.probe_http("203.0.113.80", ns="ns_router")
+            p_wisp.send_signal(signal.SIGINT); p_wisp.wait(timeout=2)
+            p_vvps.send_signal(signal.SIGINT); p_vvps.wait(timeout=2)
             dbg = ""
-            if not (r[0] and "OK:vps" in r[1]):
-                dbg = ns_exec("ns_router", "ip rule; ip route show table 100; wg show wg0", check=False).stdout.strip()
+            if not (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1]):
+                wisp_d = run(f"tcpdump -nn -r {lab.tmpdir}/s01_wisp.pcap", check=False).stdout.strip()
+                vvps_d = run(f"tcpdump -nn -r {lab.tmpdir}/s01_vvps.pcap", check=False).stdout.strip()
+                dbg = (
+                    "RULE:\n" + ns_exec("ns_router", "ip rule", check=False).stdout.strip()
+                    + "\nT100:\n" + ns_exec("ns_router", "ip route show table 100", check=False).stdout.strip()
+                    + "\nT200:\n" + ns_exec("ns_router", "ip route show table 200", check=False).stdout.strip()
+                    + "\nR_WG:\n" + ns_exec("ns_router", "wg show wg0", check=False).stdout.strip()
+                    + "\nV_WG:\n" + ns_exec("ns_vps", "wg show wg0", check=False).stdout.strip()
+                    + "\nWISP:\n" + wisp_d
+                    + "\nVVPS:\n" + vvps_d
+                )
             ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
             return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
         rec("S01", "Normal WireGuard operation", "VPN via vps, DIRECT via wan, router output via vps/wan", s01)
@@ -465,16 +480,26 @@ def run_all(report_json_path):
             ok_v, err_v = lab.probe_http("203.0.113.80")
             p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
             p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
+            dbg = dump or "0 leaks"
             if not ok_v:
                 time.sleep(5.1)
                 t5_ok, t5_out = lab.probe_http("203.0.113.80")
                 ns_exec("ns_router", "for p in 80 85 86 120 121; do while ip rule del pref $p 2>/dev/null; do :; done; done", check=False)
                 t_clean_ok, t_clean_out = lab.probe_http("203.0.113.80")
-                print("S07_DBG: t0=", err_v, "after_5s=", t5_ok, t5_out, "after_del_80..121=", t_clean_ok, t_clean_out,
-                      "\nROUTER_WG:\n", ns_exec("ns_router", "wg show wg0", check=False).stdout.strip(),
-                      "\nVPS_WG:\n", ns_exec("ns_vps", "wg show wg0", check=False).stdout.strip())
+                wg_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_wg.pcap", check=False).stdout.strip()
+                w0_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_w0.pcap", check=False).stdout.strip()
+                dbg = (
+                    f"t0={err_v} after_5s={t5_ok}:{t5_out} after_del={t_clean_ok}:{t_clean_out}"
+                    + "\nWG0:\n" + wg_d
+                    + "\nWAN0_51820:\n" + w0_d
+                    + "\nT100:\n" + ns_exec("ns_router", "ip route show table 100", check=False).stdout.strip()
+                    + "\nT200:\n" + ns_exec("ns_router", "ip route show table 200", check=False).stdout.strip()
+                    + "\nRULE:\n" + ns_exec("ns_router", "ip rule", check=False).stdout.strip()
+                    + "\nROUTER_WG:\n" + ns_exec("ns_router", "wg show wg0", check=False).stdout.strip()
+                    + "\nVPS_WG:\n" + ns_exec("ns_vps", "wg show wg0", check=False).stdout.strip()
+                )
                 lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
-            return (ok_v and cnt == 0), f"reloaded={ok_v} leaks={cnt}", dump or "0 leaks"
+            return (ok_v and cnt == 0), f"reloaded={ok_v} leaks={cnt}", dbg
         rec("S07", "Policy engine restarted", "0 packet leaks across atomic reloads", s07)
 
         # S08
@@ -503,12 +528,12 @@ def run_all(report_json_path):
         # S10
         def s10():
             cap, pcap = lab.start_wan_capture("s10", "host 203.0.113.80")
-            ns_exec("ns_router", "ip link set wan0 down && ip link set wan0 name wan_alt && ip link set wan_alt up && sleep 0.15 && ip route replace default via 192.0.2.1 dev wan_alt")
+            ns_exec("ns_router", "ip link set wan0 down && ip link set wan0 name wan_alt && ip link set wan_alt up && for i in $(seq 1 20); do ip link show wan_alt | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan_alt")
             lab.wan_dev = "wan_alt"
             lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES, wan_devs="wan_alt")
             ok_d, _ = lab.probe_http("198.51.100.80")
             ok_v, _ = lab.probe_http("203.0.113.80")
-            ns_exec("ns_router", "ip link set wan_alt down && ip link set wan_alt name wan0 && ip link set wan0 up && sleep 0.15 && ip route replace default via 192.0.2.1 dev wan0")
+            ns_exec("ns_router", "ip link set wan_alt down && ip link set wan_alt name wan0 && ip link set wan0 up && for i in $(seq 1 20); do ip link show wan0 | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan0")
             lab.wan_dev = "wan0"
             lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
