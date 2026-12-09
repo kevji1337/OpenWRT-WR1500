@@ -829,8 +829,12 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 	fi
 
 	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
-		# Preserve connected LAN & WG tunnel subnets before router-default VPN policy
+		# Preserve connected LAN, WG tunnel, and WAN gateway nexthop (/32) in main
+		# before router-default VPN policy so fib_check_nh_v4_gw validates WAN gateways cleanly.
 		ip rule add pref 80 to "${LAN_NET4:-192.168.1.0/24}" iif lo lookup main 2>/dev/null || true
+		if [ -n "$WAN_GW4" ] && valid_ipv4_cidr "$WAN_GW4"; then
+			ip rule add pref 80 to "${WAN_GW4%%/*}/32" iif lo lookup main 2>/dev/null || true
+		fi
 		ip -4 route show dev "$WG_IF" proto kernel scope link 2>/dev/null | awk '$1 ~ /^[0-9]+\./ {print $1}' | while read -r _wgnet; do
 			ip rule add pref 80 to "$_wgnet" iif lo lookup main 2>/dev/null || true
 		done
@@ -887,7 +891,7 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 		if [ -n "$wan_dev_live" ]; then
 			if [ -n "$WAN_GW4" ] && valid_ipv4_cidr "$WAN_GW4"; then
 				ip route replace default via "$WAN_GW4" dev "$wan_dev_live" table 200 2>/dev/null || \
-					ip route replace default dev "$wan_dev_live" table 200 2>/dev/null || true
+					ip route replace default via "$WAN_GW4" dev "$wan_dev_live" onlink table 200 2>/dev/null || true
 			else
 				ip route replace default dev "$wan_dev_live" table 200 2>/dev/null || true
 			fi
