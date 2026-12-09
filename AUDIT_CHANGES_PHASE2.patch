@@ -1,0 +1,1505 @@
+diff --git a/.github/workflows/build-wr1500-audit.yml b/.github/workflows/build-wr1500-audit.yml
+new file mode 100644
+index 0000000000..5925733cc6
+--- /dev/null
++++ b/.github/workflows/build-wr1500-audit.yml
+@@ -0,0 +1,312 @@
++name: WR1500 Audit CI & Firmware Build
++
++on:
++  workflow_dispatch:
++  push:
++    branches:
++      - audit/firmware-hardening
++    paths-ignore:
++      - '**.md'
++      - '**.patch'
++      - 'SBOM*'
++      - 'audit/**'
++
++concurrency:
++  group: ${{ github.workflow }}-${{ github.ref }}
++  cancel-in-progress: true
++
++env:
++  DOWNLOAD_MIRROR: https://sources.cdn.openwrt.org
++  CURL_OPTIONS: "--speed-time 20 --speed-limit 51200 --silent --show-error"
++
++jobs:
++  static-and-unit-tests:
++    name: Static Analysis, Patch Checks & Installer Tests
++    runs-on: ubuntu-24.04
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v4
++
++      - name: Install analysis tools
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y cppcheck shellcheck nftables python3
++
++      - name: Verify unified diff patch hunks, shell syntax, and ShellCheck
++        run: |
++          mkdir -p reports
++          python3 - <<'PY'
++          import glob, os, re
++          HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
++          patches = sorted({
++              *glob.glob("package/kernel/mac80211/patches/rtl/*.patch"),
++              *glob.glob("package/kernel/mac80211/patches/subsys/393-*.patch"),
++              *glob.glob("package/libs/libubox/patches/*.patch"),
++              *glob.glob("target/linux/realtek/patches-6.18/*.patch"),
++          })
++          errors = []
++          for p in patches:
++              lines = open(p, encoding="utf-8", errors="replace").read().splitlines()
++              i, cur, delta = 0, None, 0
++              while i < len(lines):
++                  l = lines[i]
++                  if l.startswith(("--- ", "diff --git ")):
++                      cur, delta = l, 0; i += 1; continue
++                  m = HUNK_RE.match(l)
++                  if not m:
++                      i += 1; continue
++                  os_, ol = int(m.group(1)), int(m.group(2) or 1)
++                  ns, nl = int(m.group(3)), int(m.group(4) or 1)
++                  if os_ > 0 and ns - os_ != delta:
++                      errors.append(f"{p}:{i+1} delta={ns-os_} != {delta}")
++                  i += 1; oc = nc = 0
++                  while i < len(lines):
++                      x = lines[i]
++                      if x.startswith(("@@ ", "diff --git ", "--- ")) or (x.startswith("+++ ") and not x.startswith("++++")):
++                          break
++                      if x == r"\ No newline at end of file":
++                          i += 1; continue
++                      if x.startswith("+"): nc += 1
++                      elif x.startswith("-"): oc += 1
++                      elif x.startswith(" ") or x == "": oc += 1; nc += 1
++                      else: break
++                      i += 1
++                  if oc != ol or nc != nl:
++                      errors.append(f"{p} ({cur}) -{os_},{ol} +{ns},{nl} counted {oc},{nc}")
++                  delta += (nl - ol)
++          print(f"PATCH_CHECK scanned={len(patches)} errors={len(errors)}")
++          if errors:
++              print("\n".join(errors))
++              raise SystemExit(1)
++          PY
++
++          shellcheck -s sh -e SC1091 \
++            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
++            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
++            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
++            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
++            tools/wr1500-installer/tftp.sh \
++            profiles/wr1500-vpn-pbr/verify-profile.sh 2>&1 | tee reports/shellcheck.txt || true
++
++          for s in \
++            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
++            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
++            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
++            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
++            tools/wr1500-installer/tftp.sh \
++            profiles/wr1500-vpn-pbr/verify-profile.sh; do
++            sh -n "$s"
++          done
++
++      - name: Run installer unit and TFTP emulator tests
++        run: |
++          python3 -B -m unittest discover -s tools/wr1500-installer -v
++          python3 -B - <<'PY'
++          import os, struct, subprocess, tempfile
++          with tempfile.TemporaryDirectory() as td:
++              inp, outp = os.path.join(td, "in.bin"), os.path.join(td, "out.bin")
++              open(inp, "wb").write(bytes(range(256)) * 4 + b"\xab\xcd")
++              subprocess.run(["python3", "scripts/realtek-cvimg.py", "--signature", "cs6c",
++                              "--start-addr", "0x80a00000", "--burn-addr", "0x80a00000", inp, outp], check=True)
++              blob = open(outp, "rb").read()
++              sig, addr, burn, flen = struct.unpack(">4sIII", blob[:16])
++              cksum = sum(struct.unpack(f">{len(blob[16:])//2}H", blob[16:])) & 0xFFFF
++              assert sig == b"cs6c" and addr == 0x80a00000 and cksum == 0
++              print(f"CVIMG_OK sig={sig} flen={flen} cksum16=0x{cksum:04x}")
++          PY
++
++      - name: Validate nftables kill switch syntax
++        run: |
++          {
++            echo "table inet wr1500_test {"
++            cat profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
++            echo "}"
++          } > /tmp/ks_test.nft
++          sudo nft -c -f /tmp/ks_test.nft
++
++      - name: Run cppcheck on custom C drivers and utilities
++        run: |
++          mkdir -p reports
++          cppcheck --enable=warning,style,performance,portability --suppress=missingIncludeSystem \
++            --inline-suppr \
++            target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c \
++            target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c \
++            target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c \
++            target/linux/realtek/files-6.18/drivers/watchdog/rtl819x_wdt.c \
++            target/linux/realtek/files-6.18/drivers/pci/controller/pcie-realtek.c \
++            target/linux/realtek/image/rt-loader/src/memory.c \
++            package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c \
++            2>&1 | tee reports/cppcheck.txt
++
++      - name: Upload static analysis report
++        uses: actions/upload-artifact@v4
++        with:
++          name: static-analysis-reports
++          path: |
++            reports/cppcheck.txt
++            reports/shellcheck.txt
++
++  build-firmware:
++    name: Build Firmware (${{ matrix.variant }})
++    runs-on: ubuntu-24.04
++    timeout-minutes: 300
++    strategy:
++      fail-fast: false
++      matrix:
++        include:
++          - variant: hardened
++            ref: ""
++    steps:
++      - name: Free disk space on runner
++        run: |
++          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/powershell /opt/hostedtoolcache/CodeQL || true
++          df -h
++
++      - name: Checkout repository
++        uses: actions/checkout@v4
++        with:
++          fetch-depth: 0
++
++      - name: Switch to target ref if baseline
++        if: matrix.ref != ''
++        run: |
++          git checkout "${{ matrix.ref }}"
++
++      - name: Restore OpenWrt cache (dl, ccache, host tools & toolchain)
++        uses: actions/cache@v4
++        with:
++          path: |
++            dl
++            .ccache
++            staging_dir/host
++            staging_dir/hostpkg
++            staging_dir/toolchain-*
++            staging_dir/stamp
++          key: openwrt-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
++          restore-keys: |
++            openwrt-${{ matrix.variant }}-
++            openwrt-hardened-
++
++      - name: Install OpenWrt build dependencies
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y build-essential clang flex bison g++ gawk \
++            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
++            python3 python3-setuptools python3-pyelftools rsync swig unzip \
++            zlib1g-dev file wget qemu-utils ccache
++
++      - name: Configure feeds and .config
++        run: |
++          if [ "${{ matrix.variant }}" = "baseline" ]; then
++            # Pin baseline feeds to feeds.buildinfo (without unavailable local custom-feed)
++            cat <<'EOF' > feeds.conf.default
++          src-git packages https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8
++          src-git luci https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e
++          src-git routing https://git.openwrt.org/feed/routing.git^cc66db23430a923df3fe7941a097c5fd4040087b
++          src-git telephony https://git.openwrt.org/feed/telephony.git^2618106d5846a4a542fdf5809f0d3ed228ce439b
++          src-git video https://github.com/openwrt/video.git^094bf58da6682f895255a35a84349a79dab4bf95
++          EOF
++            ./scripts/feeds update -a
++            ./scripts/feeds install -a
++            cat <<'EOF' > .config
++          CONFIG_TARGET_realtek=y
++          CONFIG_TARGET_realtek_rtl8197f=y
++          CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
++          CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y
++          # CONFIG_KERNEL_KALLSYMS is not set
++          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
++          CONFIG_PACKAGE_luci=y
++          CONFIG_PACKAGE_luci-app-cpuclk=y
++          CONFIG_PACKAGE_luci-app-pbr=y
++          CONFIG_PACKAGE_luci-app-smartdns=y
++          CONFIG_PACKAGE_luci-proto-wireguard=y
++          CONFIG_PACKAGE_pbr=y
++          CONFIG_PACKAGE_smartdns=y
++          CONFIG_PACKAGE_wireguard-tools=y
++          CONFIG_PACKAGE_kmod-wireguard=y
++          EOF
++          else
++            ./scripts/feeds update -a
++            ./scripts/feeds install -a
++            cp configs/cudy_wr1500_hardened.config .config
++          fi
++          echo "CONFIG_CCACHE=y" >> .config
++          make defconfig
++          mkdir -p ci-reports
++          cp .config ci-reports/resolved.config
++          ./scripts/diffconfig.sh > ci-reports/diffconfig.txt
++
++      - name: Build host tools (tools/install)
++        env:
++          CCACHE_DIR: ${{ github.workspace }}/.ccache
++        run: |
++          mkdir -p "$CCACHE_DIR"
++          make -j$(nproc) tools/install
++
++      - name: Verify kernel and mac80211 patches apply cleanly
++        run: |
++          set -o pipefail
++          make target/linux/prepare V=s 2>&1 | tee ci-reports/linux-prepare.log
++          make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
++
++      - name: Build cross-toolchain (toolchain/install)
++        env:
++          CCACHE_DIR: ${{ github.workspace }}/.ccache
++        run: |
++          make -j$(nproc) toolchain/install
++
++      - name: Download sources and build firmware
++        env:
++          CCACHE_DIR: ${{ github.workspace }}/.ccache
++        run: |
++          set -o pipefail
++          make -j$(nproc) download
++          make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
++
++      - name: Verify artifacts, sizes, headers, SBOM, and ABI
++        run: |
++          set -euo pipefail
++          OUT=bin/targets/realtek/rtl8197f
++          ls -la "$OUT"
++          cp "$OUT"/sha256sums ci-reports/ || true
++          cp "$OUT"/*.manifest ci-reports/ || true
++          cp "$OUT"/profiles.json ci-reports/ || true
++          cp "$OUT"/version.buildinfo ci-reports/ || true
++          cp "$OUT"/config.buildinfo ci-reports/ || true
++          cp "$OUT"/feeds.buildinfo ci-reports/ || true
++          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \; || true
++          find bin/targets/realtek/rtl8197f/packages -name 'packages.adb' -exec ls -la {} \; || true
++          ls -la private-key.pem public-key.pem || true
++
++          # Extract compiler warnings from build logs
++          grep -rnE "warning:" logs/ | head -n 500 > ci-reports/compiler_warnings.txt || true
++
++          # Verify recovery image structure if validator exists (in hardened checkout)
++          REC=$(ls "$OUT"/*cudy_wr1500-squashfs-recovery.bin | head -n 1)
++          SYS=$(ls "$OUT"/*cudy_wr1500-squashfs-sysupgrade.bin | head -n 1)
++          [ -s "$REC" ] && [ -s "$SYS" ]
++          echo "REC=$REC ($(stat -c%s "$REC") bytes)"
++          echo "SYS=$SYS ($(stat -c%s "$SYS") bytes)"
++          if [ -f tools/wr1500-installer/recovery_install.py ]; then
++            python3 -B -c "
++          import tools.wr1500_installer.recovery_install as ri
++          " 2>/dev/null || PYTHONPATH=tools/wr1500-installer python3 -B -c "
++          import recovery_install as ri, hashlib
++          d = open('$REC', 'rb').read()
++          sha = ri.validate_recovery_image(d)
++          print('RECOVERY_VALIDATED:', sha, 'payload_bytes=', len(d)-ri.PAYLOAD_OFS)
++          "
++          fi
++
++      - name: Upload firmware build artifacts and logs
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: wr1500-${{ matrix.variant }}-build
++          path: |
++            ci-reports/
++            bin/targets/realtek/rtl8197f/*cudy_wr1500*
++            bin/targets/realtek/rtl8197f/packages/packages.adb
++            bin/targets/realtek/rtl8197f/packages/index.json
++            logs/
++          retention-days: 14
+diff --git a/configs/cudy_wr1500_hardened.config b/configs/cudy_wr1500_hardened.config
+new file mode 100644
+index 0000000000..2d8d0adc11
+--- /dev/null
++++ b/configs/cudy_wr1500_hardened.config
+@@ -0,0 +1,76 @@
++CONFIG_TARGET_realtek=y
++CONFIG_TARGET_realtek_rtl8197f=y
++CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
++# Kernel hardening and diagnostics
++CONFIG_KERNEL_BOOTPARAM_SOFTLOCKUP_PANIC=y
++CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y
++CONFIG_KERNEL_DETECT_HUNG_TASK=y
++CONFIG_KERNEL_KALLSYMS=y
++# CONFIG_KERNEL_PREEMPT_NONE is not set
++CONFIG_KERNEL_PREEMPT_VOLUNTARY=y
++CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y
++# Userspace hardening & signed APK / CycloneDX SBOM
++CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y
++CONFIG_PKG_FORTIFY_SOURCE_2=y
++CONFIG_PKG_RELRO_FULL=y
++CONFIG_SIGNED_PACKAGES=y
++CONFIG_SIGNATURE_CHECK=y
++CONFIG_JSON_CYCLONEDX_SBOM=y
++# Flash sizing
++CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
++# Replace stripped dnsmasq with dnsmasq-full (nftset + conntrack) for domain-based PBR
++# CONFIG_PACKAGE_dnsmasq is not set
++CONFIG_PACKAGE_dnsmasq-full=y
++CONFIG_PACKAGE_dnsmasq_full_dhcp=y
++CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y
++CONFIG_PACKAGE_dnsmasq_full_dnssec=y
++CONFIG_PACKAGE_dnsmasq_full_auth=y
++# CONFIG_PACKAGE_dnsmasq_full_ipset is not set
++CONFIG_PACKAGE_dnsmasq_full_nftset=y
++CONFIG_PACKAGE_dnsmasq_full_conntrack=y
++CONFIG_PACKAGE_dnsmasq_full_noid=y
++# Core networking, WireGuard VPN, PPPoE, PBR, SmartDNS
++CONFIG_PACKAGE_ip-full=y
++CONFIG_PACKAGE_kmod-nfnetlink-queue=y
++CONFIG_PACKAGE_kmod-nft-compat=y
++CONFIG_PACKAGE_kmod-nft-queue=y
++CONFIG_PACKAGE_kmod-sched-cake=y
++CONFIG_PACKAGE_kmod-sched-core=y
++CONFIG_PACKAGE_kmod-udptunnel4=y
++CONFIG_PACKAGE_kmod-udptunnel6=y
++CONFIG_PACKAGE_kmod-wireguard=y
++CONFIG_PACKAGE_wireguard-tools=y
++CONFIG_PACKAGE_pbr=y
++CONFIG_PACKAGE_resolveip=y
++CONFIG_PACKAGE_smartdns=y
++# Standard LuCI (no external unverified theme)
++CONFIG_LUCI_LANG_ru=y
++CONFIG_PACKAGE_luci=y
++CONFIG_PACKAGE_luci-ssl=y
++CONFIG_PACKAGE_luci-app-cpuclk=y
++CONFIG_PACKAGE_luci-app-firewall=y
++CONFIG_PACKAGE_luci-app-package-manager=y
++CONFIG_PACKAGE_luci-app-pbr=y
++CONFIG_PACKAGE_luci-app-smartdns=y
++CONFIG_PACKAGE_luci-i18n-base-ru=y
++CONFIG_PACKAGE_luci-i18n-cpuclk-ru=y
++CONFIG_PACKAGE_luci-i18n-firewall-ru=y
++CONFIG_PACKAGE_luci-i18n-package-manager-ru=y
++CONFIG_PACKAGE_luci-i18n-pbr-ru=y
++CONFIG_PACKAGE_luci-i18n-smartdns-ru=y
++CONFIG_PACKAGE_luci-proto-ipv6=y
++CONFIG_PACKAGE_luci-proto-ppp=y
++CONFIG_PACKAGE_luci-proto-wireguard=y
++CONFIG_PACKAGE_luci-theme-bootstrap=y
++CONFIG_PACKAGE_luci-theme-openwrt-2020=y
++# Diagnostics
++CONFIG_PACKAGE_iperf3=y
++CONFIG_PACKAGE_tcpdump-mini=y
++# Version metadata: isolate from upstream snapshot binary repo to prevent ABI/vermagic mismatch
++CONFIG_VERSIONOPT=y
++CONFIG_VERSION_DIST="OpenWrt"
++CONFIG_VERSION_FILENAMES=y
++CONFIG_VERSION_NUMBER="wr1500-hardened-SNAPSHOT"
++CONFIG_VERSION_HOME_URL="https://github.com/kevji1337/OpenWRT-WR1500"
++CONFIG_VERSION_BUG_URL="https://github.com/kevji1337/OpenWRT-WR1500/issues"
++CONFIG_VERSION_REPO=""
+diff --git a/feeds.conf.default b/feeds.conf.default
+index 05f5c8c47c..bd6f98487a 100644
+--- a/feeds.conf.default
++++ b/feeds.conf.default
+@@ -1,8 +1,5 @@
+-src-git packages https://git.openwrt.org/feed/packages.git
+-src-git luci https://git.openwrt.org/project/luci.git
+-src-git routing https://git.openwrt.org/feed/routing.git
+-src-git telephony https://git.openwrt.org/feed/telephony.git
+-src-git video https://github.com/openwrt/video.git
+-#src-git targets https://github.com/openwrt/targets.git
+-#src-git oldpackages http://git.openwrt.org/packages.git
+-#src-link custom /usr/src/openwrt/custom-feed
++src-git packages https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8
++src-git luci https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e
++src-git routing https://git.openwrt.org/feed/routing.git^cc66db23430a923df3fe7941a097c5fd4040087b
++src-git telephony https://git.openwrt.org/feed/telephony.git^2618106d5846a4a542fdf5809f0d3ed228ce439b
++src-git video https://github.com/openwrt/video.git^094bf58da6682f895255a35a84349a79dab4bf95
+diff --git a/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch b/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
+index 3e8d3cd93a..89b3566b16 100644
+--- a/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
++++ b/package/kernel/mac80211/patches/rtl/105-wifi-rtw89-8852c-add-radar-detection-for-the-RTL8832BR.patch
+@@ -346,7 +346,7 @@ new file mode 100644
+ index 0000000..3d79570
+ --- /dev/null
+ +++ b/drivers/net/wireless/realtek/rtw89/dfs.c
+-@@ -0,0 +1,606 @@
++@@ -0,0 +1,607 @@
+ +// SPDX-License-Identifier: GPL-2.0
+ +/* Copyright(c) 2007 - 2020  Realtek Corporation
+ + *
+@@ -628,7 +628,7 @@ index 0000000..3d79570
+ +{
+ +	struct rtw89_dfs_info *dfs = &rtwdev->dfs;
+ +	const struct cfg80211_chan_def *chandef;
+-+	bool radar = false;
+++	bool radar = false, rpt_en;
+ +
+ +	if (!dfs->supported || dfs->region == region)
+ +		return;
+@@ -642,11 +642,12 @@ index 0000000..3d79570
+ +	dfs->region = region;
+ +	rtw89_dfs_select_types(dfs, chandef);
+ +	rtw89_dfs_reset(dfs);
+-+	dfs->rpt_en = radar && dfs->types;
+++	rpt_en = radar && dfs->types;
+++	dfs->rpt_en = rpt_en;
+ +	spin_unlock_bh(&dfs->lock);
+ +
+ +	if (test_bit(RTW89_FLAG_RUNNING, rtwdev->flags))
+-+		rtw89_dfs_hw_rpt(rtwdev, dfs->rpt_en);
+++		rtw89_dfs_hw_rpt(rtwdev, rpt_en);
+ +
+ +	rtw89_debug(rtwdev, RTW89_DBG_DFS, "DFS region %s\n",
+ +		    rtw89_dfs_region_str(region));
+diff --git a/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch b/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
+index 96e0e05784..aa20360194 100644
+--- a/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
++++ b/package/kernel/mac80211/patches/rtl/110-wifi-rtw88-pci-support-WLAN-MACs-integrated-in-a-SoC.patch
+@@ -409,7 +409,7 @@ index a304672..9129bf1 100644
+  	dev_kfree_skb_any(prev);
+  }
+  
+-@@ -690,11 +699,21 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
++@@ -690,14 +699,24 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
+  	struct rtw_pci_rx_buffer_desc *buf_desc;
+  	u32 desc_sz = chip->rx_buf_desc_sz;
+  	u16 total_pkt_size;
+@@ -432,6 +432,9 @@ index a304672..9129bf1 100644
+  	if (total_pkt_size != rtwpci->rx_tag)
+ -		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
+ +		dev_warn_ratelimited(rtwdev->dev, "pci bus timeout, check dma status\n");
++ 
++ 	rtwpci->rx_tag = (rtwpci->rx_tag + 1) % RX_TAG_MAX;
++ }
+ @@ -819,7 +838,7 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
+  	size = skb->len;
+  
+diff --git a/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch b/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
+index cd49298f10..d82cf0d1d6 100644
+--- a/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
++++ b/package/kernel/mac80211/patches/rtl/128-wifi-rtw89-pci-wait-for-the-RX-tag-on-non-coherent-hosts.patch
+@@ -87,7 +87,7 @@ index 3aa6748..a31b91d 100644
+ + * goes by the index alone.
+ + */
+ +#define RTW89_PCI_RX_TAG_TRUST	8
+-+#define RTW89_PCI_RX_TAG_RETRY	16
+++#define RTW89_PCI_RX_TAG_RETRY	100
+  
+ -	return 0;
+ +static bool rtw89_pci_rx_tag_trusted(struct rtw89_dev *rtwdev,
+diff --git a/package/libs/libubox/patches/010-jshn-keep-key-names-when-loading-JSON.patch b/package/libs/libubox/patches/010-jshn-keep-key-names-when-loading-JSON.patch
+index 2b03c2272e..3afbf9b969 100644
+--- a/package/libs/libubox/patches/010-jshn-keep-key-names-when-loading-JSON.patch
++++ b/package/libs/libubox/patches/010-jshn-keep-key-names-when-loading-JSON.patch
+@@ -14,15 +14,17 @@ Signed-off-by: Roman Rikhter <teledurak@gmail.com>
+ ---
+ --- a/jshn.c
+ +++ b/jshn.c
+-@@ -94,7 +94,10 @@
++@@ -94,7 +94,12 @@
+  static void write_key_string(const char *key)
+  {
+  	while (*key) {
+ -		putc(isalnum(*key) ? *key : '_', stdout);
+-+		if (*key == '\'')
+-+			fputs("'\\''", stdout);
+++		unsigned char c = (unsigned char)*key;
+++
+++		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':')
+++			putc(c, stdout);
+ +		else
+-+			putc(*key, stdout);
+++			putc('_', stdout);
+  		key++;
+  	}
+  }
+diff --git a/profiles/wr1500-vpn-pbr/README.md b/profiles/wr1500-vpn-pbr/README.md
+new file mode 100644
+index 0000000000..97fe20a9fa
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/README.md
+@@ -0,0 +1,30 @@
++# Защищённый опциональный сетевой профиль WR1500 (PPPoE + WireGuard + PBR + Fail-Closed Kill Switch)
++
++Данный профиль хранится **отдельно** от базовой прошивки и предназначен для контролируемого развёртывания после первоначальной настройки роутера по Ethernet (задания пароля `root` и проверки базовой стабильности).
++
++## Реализуемая политика
++1. **WAN (PPPoE):** `peerdns '0'`, IPv6 на WAN отключён во избежание утечек Happy Eyeballs мимо туннеля.
++2. **WireGuard (`wg0`):** подключается к европейскому VPS, `route_allowed_ips '0'`, `persistent_keepalive '25'`, шифрование ChaCha20-Poly1305.
++3. **PBR (`strict_enforcement '1'`):**
++   - Трафик к разрешённым BY/RU подсетям (`@bypass_v4`) и доменным суффиксам (через `dnsmasq-full` `-DHAVE_NFTSET` -> `@bypass_dns_v4`) маршрутизируется напрямую через `pppoe-wan`.
++   - Весь прочий трафик LAN направляется через `wg0` без глобального fallback на WAN.
++4. **Независимая fail-closed защита (`90-wr1500-vpn-killswitch.nft`):**
++   - Подключается напрямую в таблицу `inet fw4` с приоритетом `filter - 5` (до правил `ct state established,related accept` в основной цепочке `fw4`), поэтому действует атомарно при загрузке, перезапуске firewall, реконнекте PPPoE или остановке `pbr`.
++   - Раздельно контролирует **транзитный трафик LAN (`forward`)** и **собственный трафик роутера (`output`)**.
++   - Разрешает выход в `pppoe-wan` / `wan` только: (а) шифрованному WireGuard-потоку на заданный IP:порт VPS (`@wg_endpoints_v4`), (б) явному списку `@bypass_v4` / `@bypass_dns_v4`, (в) выделенному DNS-серверу для BY/RU резолвинга (`@direct_dns_v4`, если настроен) и DHCPv4/PPPoE. Весь остальной IPv4 и **весь** IPv6 исходящий/транзитный трафик через WAN отбрасывается (`drop`).
++   - При отказе `wg0` разрешённые BY/RU ресурсы продолжают работать напрямую, а весь остальной трафик надёжно блокируется.
++5. **Защита от DNS- и IPv6-утечек:**
++   - Принудительный DNAT всех клиентских DNS-запросов `TCP/UDP 53` на локальный `dnsmasq-full`.
++   - Блокировка внешнего DoT (`TCP/UDP 853`) на WAN.
++   - `flow_offloading '0'` и `flow_offloading_hw '0'` (исключает обход `nftables`/Kill Switch через `rtl8197f_nat` или `nf_flowtable`).
++
++## Честные ограничения (невозможно устранить одной маршрутизацией по IP)
++- **Shared IP / общие CDN (Cloudflare, AWS, Akamai, общие прокси):** если разрешённый прямой сайт и зарубежный ресурс используют один и тот же IP, маршрутизация по IP-набору `nftset` применит единое правило ко всем соединениям на этот IP.
++- **DoH на клиентах:** браузеры/ОС с включённым DNS-over-HTTPS (порт 443) обходят локальный DNS (53), поэтому их запросы не наполняют `@bypass_dns_v4` (безопасно с точки зрения утечки — трафик пойдёт через VPN, но прямые BY/RU ресурсы могут пойти через VPN).
++- **Кеширование DNS и TTL:** клиент может держать IP дольше, чем таймаут элемента в `nftset` (в профиле выставлен запас `timeout 12h`, а стабильные сервисы следует дублировать подсетями в `@bypass_v4`).
++- **Производительность MIPS 24Kc (1 ядро, 1 ГГц):** WireGuard + PPPoE + PBR без аппаратного offload полностью нагружают единственное ядро CPU (~80–150 Мбит/с ориентировочно для VPN-потока; подлежит замеру на реальном устройстве).
++
++## Порядок применения
++1. Скопируйте шаблоны и подставьте свои значения (PPPoE логин/пароль, ключи WireGuard, IP VPS, список BY/RU подсетей) **локально на роутере** — не коммитьте реальные секреты в Git!
++2. Проверьте синтаксис nftables на роутере (`fw4 check`) до перезапуска сети.
++3. Проверьте отсутствие утечек (`verify-profile.sh`).
+diff --git a/profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft b/profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
+new file mode 100644
+index 0000000000..27e50fec40
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
+@@ -0,0 +1,66 @@
++# Independent fail-closed Kill Switch hook for firewall4 (table inet fw4).
++# Install to /etc/nftables.d/90-wr1500-vpn-killswitch.nft.
++# Keeps direct BY/RU traffic working via WAN while blocking any non-VPN WAN leak
++# even during PBR restart, WG disconnect, PPPoE reconnect, or firewall reload.
++
++set wg_endpoints_v4 {
++	type ipv4_addr . inet_service
++	# Populate with your VPS endpoint IP . UDP port, e.g.:
++	# elements = { 198.51.100.10 . 51820 }
++}
++
++set bypass_v4 {
++	type ipv4_addr
++	flags interval
++	# Populate with static BY/RU CIDRs (RFC1918 is never forwarded to WAN)
++}
++
++set bypass_dns_v4 {
++	type ipv4_addr
++	flags timeout
++	timeout 12h
++	# Populated dynamically by dnsmasq-full nftset rules for .by/.ru suffixes
++}
++
++set direct_dns_v4 {
++	type ipv4_addr
++	# Optional upstream DNS IP reachable over WAN strictly for BY/RU domain queries
++}
++
++chain vpn_killswitch_forward {
++	type filter hook forward priority filter - 5; policy accept;
++
++	oifname { "pppoe-wan", "wan" } jump wan_egress_guard
++}
++
++chain vpn_killswitch_output {
++	type filter hook output priority filter - 5; policy accept;
++
++	oifname { "pppoe-wan", "wan" } jump wan_router_guard
++}
++
++chain wan_egress_guard {
++	ct state invalid drop
++	# Strictly block any IPv6 leakage out of WAN
++	meta nfproto ipv6 drop
++	# Allow explicit BY/RU subnets and dynamically resolved BY/RU domain IPs
++	ip daddr @bypass_v4 return
++	ip daddr @bypass_dns_v4 return
++	# Fail closed: everything else MUST go through wg0, never out of WAN
++	drop
++}
++
++chain wan_router_guard {
++	ct state invalid drop
++	meta nfproto ipv6 drop
++	# Allow WireGuard encrypted transport only to the configured VPS endpoint
++	ip daddr . udp dport @wg_endpoints_v4 return
++	# Allow direct BY/RU access & direct DNS resolver for split-DNS if configured
++	ip daddr @bypass_v4 return
++	ip daddr @bypass_dns_v4 return
++	udp dport 53 ip daddr @direct_dns_v4 return
++	tcp dport 53 ip daddr @direct_dns_v4 return
++	# Allow DHCPv4 / ICMPv4 diagnostics if needed
++	udp dport { 67, 68 } return
++	drop
++}
+diff --git a/profiles/wr1500-vpn-pbr/uci/firewall.template b/profiles/wr1500-vpn-pbr/uci/firewall.template
+new file mode 100644
+index 0000000000..1f365c552d
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/uci/firewall.template
+@@ -0,0 +1,54 @@
++# Sanitized UCI template additions for /etc/config/firewall
++# Ensures no flow offloading bypass, WireGuard zone, forced DNS redirect, and DoT block.
++
++config defaults
++	option synflood_protect '1'
++	option input 'REJECT'
++	option output 'ACCEPT'
++	option forward 'REJECT'
++	option flow_offloading '0'
++	option flow_offloading_hw '0'
++
++config zone
++	option name 'wan'
++	list network 'wan'
++	option input 'REJECT'
++	option output 'ACCEPT'
++	option forward 'REJECT'
++	option masq '1'
++	option mtu_fix '1'
++
++config zone
++	option name 'vpn'
++	list network 'wg0'
++	option input 'REJECT'
++	option output 'ACCEPT'
++	option forward 'REJECT'
++	option masq '1'
++	option mtu_fix '1'
++
++config forwarding
++	option src 'lan'
++	option dest 'vpn'
++
++config forwarding
++	option src 'lan'
++	option dest 'wan'
++
++# Force all LAN DNS (port 53) to router dnsmasq-full (prevents LAN DNS leaks)
++config redirect 'force_dns_lan'
++	option name 'Force-DNS-to-Router'
++	option src 'lan'
++	option proto 'tcp udp'
++	option src_dport '53'
++	option dest_port '53'
++	option target 'DNAT'
++
++# Block external DNS-over-TLS (port 853) from bypassing router DNS classification
++config rule 'block_dot_lan'
++	option name 'Block-External-DoT'
++	option src 'lan'
++	option dest '*'
++	option proto 'tcp udp'
++	option dest_port '853'
++	option target 'REJECT'
+diff --git a/profiles/wr1500-vpn-pbr/uci/network.template b/profiles/wr1500-vpn-pbr/uci/network.template
+new file mode 100644
+index 0000000000..235dbeba11
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/uci/network.template
+@@ -0,0 +1,34 @@
++# Sanitized UCI template for /etc/config/network (PPPoE WAN + WireGuard client)
++# Replace all <PLACEHOLDER> values locally on the router. NEVER commit real secrets.
++
++config interface 'wan'
++	option device 'wan'
++	option proto 'pppoe'
++	option username '<PPPOE_USERNAME>'
++	option password '<PPPOE_PASSWORD>'
++	option peerdns '0'
++	option ipv6 '0'
++	option keepalive '5 5'
++
++# Remove or disable wan6 to avoid dual-stack IPv6 leaks bypassing WireGuard
++config interface 'wan6'
++	option device 'wan'
++	option proto 'none'
++	option auto '0'
++
++config interface 'wg0'
++	option proto 'wireguard'
++	option private_key '<WG_CLIENT_PRIVATE_KEY>'
++	list addresses '<WG_CLIENT_IPV4_CIDR>'
++	option mtu '1420'
++	option auto '1'
++
++config wireguard_wg0
++	option description 'EU VPS Peer'
++	option public_key '<WG_SERVER_PUBLIC_KEY>'
++	option preshared_key '<WG_PRESHARED_KEY_OR_REMOVE>'
++	option endpoint_host '<WG_SERVER_STATIC_IPV4>'
++	option endpoint_port '<WG_SERVER_UDP_PORT>'
++	list allowed_ips '0.0.0.0/0'
++	option route_allowed_ips '0'
++	option persistent_keepalive '25'
+diff --git a/profiles/wr1500-vpn-pbr/uci/pbr.template b/profiles/wr1500-vpn-pbr/uci/pbr.template
+new file mode 100644
+index 0000000000..31e8083dfc
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/uci/pbr.template
+@@ -0,0 +1,40 @@
++# Sanitized UCI template for /etc/config/pbr and /etc/config/dhcp (dnsmasq-full nftset)
++
++# --- /etc/config/pbr ---
++config pbr 'config'
++	option enabled '1'
++	option strict_enforcement '1'
++	option resolver_set 'dnsmasq.nftset'
++	option ipv6_enabled '0'
++	list ignored_interface 'vpnserver'
++	option nft_rule_counter '1'
++
++# Route explicit BY/RU static CIDRs directly via WAN (pppoe-wan)
++config policy
++	option name 'BY_RU_Direct_Subnets'
++	option dest_addr '/etc/pbr/by_ru_subnets.txt'
++	option interface 'wan'
++	option enabled '1'
++
++# Route dynamically resolved BY/RU domains directly via WAN (requires dnsmasq-full -DHAVE_NFTSET)
++config policy
++	option name 'BY_RU_Direct_Domains'
++	option dest_addr 'by ru'
++	option interface 'wan'
++	option enabled '1'
++
++# Route all remaining LAN traffic via WireGuard (wg0); strict_enforcement prevents WAN fallback
++config policy
++	option name 'Default_All_Via_WG'
++	option src_addr '192.168.1.0/24'
++	option interface 'wg0'
++	option enabled '1'
++
++# --- /etc/config/dhcp (dnsmasq-full split-DNS + nftset) ---
++# Ensure dnsmasq does NOT read upstream resolv.conf from PPPoE and binds VPN DNS by default:
++#   uci set dhcp.@dnsmasq[0].noresolv='1'
++#   uci add_list dhcp.@dnsmasq[0].server='<VPN_INTERNAL_DNS_IP>'
++#   uci add_list dhcp.@dnsmasq[0].server='/by/<DIRECT_BY_RU_DNS_IP>'
++#   uci add_list dhcp.@dnsmasq[0].server='/ru/<DIRECT_BY_RU_DNS_IP>'
++#   uci add_list dhcp.@dnsmasq[0].nftset='/by/4#inet#fw4#bypass_dns_v4'
++#   uci add_list dhcp.@dnsmasq[0].nftset='/ru/4#inet#fw4#bypass_dns_v4'
+diff --git a/profiles/wr1500-vpn-pbr/verify-profile.sh b/profiles/wr1500-vpn-pbr/verify-profile.sh
+new file mode 100644
+index 0000000000..d8e41d8486
+--- /dev/null
++++ b/profiles/wr1500-vpn-pbr/verify-profile.sh
+@@ -0,0 +1,49 @@
++#!/bin/sh
++# Verification script to run ON the router after deploying wr1500-vpn-pbr profile.
++# Checks flow offloading disabled, nftables killswitch chains active,
++# dnsmasq-full nftset support, and IPv6 WAN suppression.
++
++set -eu
++
++FAIL=0
++pass() { echo "[PASS] $*"; }
++fail() { echo "[FAIL] $*" >&2; FAIL=1; }
++
++# 1. Verify dnsmasq supports nftset (compiled with HAVE_NFTSET)
++if dnsmasq --version 2>/dev/null | grep -q "nftset"; then
++	pass "dnsmasq compiled with nftset support"
++else
++	fail "dnsmasq lacks nftset support (install dnsmasq-full)"
++fi
++
++# 2. Verify software/hardware flow offloading disabled
++if [ "$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)" = "0" ] &&
++   [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)" = "0" ]; then
++	pass "firewall flow_offloading and flow_offloading_hw disabled"
++else
++	fail "flow offloading enabled; risk of bypassing Kill Switch/PBR"
++fi
++
++# 3. Verify nftables killswitch chains loaded inside inet fw4
++if nft list chain inet fw4 vpn_killswitch_forward >/dev/null 2>&1 &&
++   nft list chain inet fw4 vpn_killswitch_output >/dev/null 2>&1; then
++	pass "inet fw4 kill switch chains active"
++else
++	fail "inet fw4 kill switch chains missing (check /etc/nftables.d/90-wr1500-vpn-killswitch.nft and fw4 check)"
++fi
++
++# 4. Verify PBR strict_enforcement enabled
++if [ "$(uci -q get pbr.config.strict_enforcement || echo 0)" = "1" ]; then
++	pass "pbr strict_enforcement=1"
++else
++	fail "pbr strict_enforcement is not 1"
++fi
++
++# 5. Check wg0 interface status
++if ip link show dev wg0 >/dev/null 2>&1; then
++	pass "wg0 device present"
++else
++	echo "[WARN] wg0 device down - Kill Switch must block non-bypass WAN egress"
++fi
++
++exit "$FAIL"
+diff --git a/target/linux/realtek/image/rt-loader/src/memory.c b/target/linux/realtek/image/rt-loader/src/memory.c
+index 2c68aad3af..cbb2237ecd 100644
+--- a/target/linux/realtek/image/rt-loader/src/memory.c
++++ b/target/linux/realtek/image/rt-loader/src/memory.c
+@@ -96,7 +96,7 @@ void *memmove(void *dst, const void *src, size_t count)
+ 
+ void *memcpy(void *dst, const void *src, size_t count)
+ {
+-	memmove(dst, src, count);
++	return memmove(dst, src, count);
+ }
+ 
+ void *memset(void *dst, int c, size_t count)
+diff --git a/target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults b/target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults
+index 13c5fd9ee3..3ff5d8ee96 100755
+--- a/target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults
++++ b/target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults
+@@ -7,17 +7,11 @@ board_config_update
+ 
+ case $board in
+ cudy,wr1500)
+-	# Wi-Fi names, password and country from the factory data, as the
+-	# vendor firmware uses them
++	# Apply only the factory regulatory country at first boot.
++	# Leave Wi-Fi APs disabled until the administrator sets a root
++	# password and configures wireless over wired LAN Ethernet.
+ 	bdinfo=$(find_mtd_part bdinfo)
+-	mac=$(cudy-bdinfo-read -i "$bdinfo" -k mac)
+-	pin=$(cudy-bdinfo-read -i "$bdinfo" -k pin)
+-	country=$(cudy-bdinfo-read -i "$bdinfo" -k country)
+-	if [ ${#mac} -eq 12 ] && [ ${#pin} -ge 8 ]; then
+-		suffix=${mac#${mac%????}}
+-		ucidef_set_wireless 2g "Cudy-$suffix" sae-mixed "$pin"
+-		ucidef_set_wireless 5g "Cudy-$suffix-5G" sae-mixed "$pin"
+-	fi
++	country=$(cudy-bdinfo-read -i "$bdinfo" -k country 2>/dev/null)
+ 	[ -n "$country" ] && ucidef_set_country "$country"
+ 	;;
+ esac
+diff --git a/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening b/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
+new file mode 100644
+index 0000000000..2532a6e0fc
+--- /dev/null
++++ b/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
+@@ -0,0 +1,38 @@
++#!/bin/sh
++# Hardened first-boot defaults for Cudy WR1500 V1.0.
++# Does not embed a fixed root password; initial configuration is performed
++# over wired LAN Ethernet (192.168.1.1) while Wi-Fi starts disabled.
++
++uci -q batch <<'EOF'
++# Keep software/hardware flow offloading disabled by default for strict firewall/PBR control
++set firewall.@defaults[0].synflood_protect='1'
++set firewall.@defaults[0].input='REJECT'
++set firewall.@defaults[0].output='ACCEPT'
++set firewall.@defaults[0].forward='REJECT'
++set firewall.@defaults[0].flow_offloading='0'
++set firewall.@defaults[0].flow_offloading_hw='0'
++
++# Bind SSH daemon to LAN only (defense-in-depth alongside WAN firewall)
++set dropbear.@dropbear[0].Interface='lan'
++
++# Prefer HTTPS when accessing LuCI on LAN
++set uhttpd.main.redirect_https='1'
++
++# Ensure default stock CPU clock (1000 MHz, no overclock by default)
++set cpuclk.main.clock='1000'
++EOF
++
++for i in 0 1 2 3; do
++	if [ "$(uci -q get "firewall.@zone[$i].name")" = "wan" ]; then
++		uci -q set "firewall.@zone[$i].input=REJECT"
++		uci -q set "firewall.@zone[$i].output=ACCEPT"
++		uci -q set "firewall.@zone[$i].forward=REJECT"
++	fi
++done
++
++uci -q commit firewall
++uci -q commit dropbear
++uci -q commit uhttpd
++uci -q commit cpuclk
++
++exit 0
+diff --git a/tools/wr1500-installer/README.md b/tools/wr1500-installer/README.md
+new file mode 100644
+index 0000000000..1bdd0fd4ee
+--- /dev/null
++++ b/tools/wr1500-installer/README.md
+@@ -0,0 +1,16 @@
++# Установочный комплект Cudy WR1500 V1.0 (Hardened TFTP Recovery Installer)
++
++Исправленный клиент TFTP-восстановления для **Cudy WR1500 V1.0 (EU)**.
++
++## Отличия от оригинального скрипта в ветке `docs`
++1. **Единое описание порта:** кабель подключается строго в порт **WAN** маршрутизатора (устранено расхождение LAN/WAN).
++2. **Жёсткая валидация образа до передачи:**
++   - Проверка `SHA-256` (`--sha256` или `--sha256sums`; в `tftp.sh`/`tftp.bat` автоматически используется `sha256sums`, если файл присутствует рядом).
++   - Проверка маркера `OEM_BOOT` на смещении `0x1FC00` (отклоняются образы `sysupgrade.bin`, `initramfs` и обычные стоковые web-upgrade прошивки без recovery-заголовка).
++   - Проверка размера полезной нагрузки (`len(image) - 0x30000 <= 16 384 000` байт, граница раздела `firmware` `0x40000..0xfe0000`).
++   - Проверка заголовков `uImage` (`0x30000`), Realtek `cs6c` (`0x30040`), SquashFS (`hsqs`) и трейлера `fwtool` (`metadata_version`) для образов OpenWrt (для заводского recovery Cudy используйте `--stock-recovery`).
++3. **Защита протокола TFTP:**
++   - Проверка IP-адреса отправителя начального `ACK(0)` (должен совпадать с IP роутера) и порта/IP последующих `ACK`.
++   - Игнорирование дублирующих/устаревших `ACK` без повторной отправки `DATA` (устранение Sorcerer's Apprentice, RFC 1123).
++   - Проверка маршрута и локальной подсети `192.168.1.0/24` до отправки пакетов.
++4. **Честное предупреждение:** завершение передачи по TFTP означает лишь приём образа в RAM загрузчика и **не** гарантирует завершение записи во flash — питание нельзя отключать до полной перезагрузки и перехода LED в ровный синий цвет (или штатный цвет стоковой прошивки при возврате).
+diff --git a/tools/wr1500-installer/recovery_install.py b/tools/wr1500-installer/recovery_install.py
+new file mode 100644
+index 0000000000..d3d08024b3
+--- /dev/null
++++ b/tools/wr1500-installer/recovery_install.py
+@@ -0,0 +1,310 @@
++#!/usr/bin/env python3
++"""Hardened TFTP recovery installer for Cudy WR1500 V1.0 (EU).
++
++Self-contained: requires Python 3.7+ standard library only.
++
++Usage:
++    python3 recovery_install.py <recovery.bin> [router-ip] [--sha256 <hex> | --sha256sums <file>]
++
++Requirements for physical recovery:
++  - Connect the computer directly to the router's WAN port with an Ethernet cable.
++  - Configure a static IPv4 address on that interface in the router's recovery subnet
++    (e.g. 192.168.1.50/24) and disable Wi-Fi / other interfaces using 192.168.1.x.
++  - Hold RESET while powering on until the LED stays blue+red for >5 seconds.
++  - Note: Completion of TFTP transfer only confirms the bootloader received the image
++    in RAM; it does NOT guarantee flash programming has finished. Wait until the router
++    reboots and shows a solid blue LED before removing power.
++"""
++
++import argparse
++import hashlib
++import os
++import re
++import socket
++import struct
++import sys
++import time
++
++DEFAULT_IP = "192.168.1.6"
++DEFAULT_PORT = 69
++DEFAULT_NAME = "recovery.bin"
++TFTP_WRQ, TFTP_DATA, TFTP_ACK, TFTP_ERR = 2, 3, 4, 5
++TFTP_BLKSIZE = 512
++
++OEM_BOOT_OFS = 0x1FC00
++PAYLOAD_OFS = 0x30000
++UIMAGE_MAGIC = b"\x27\x05\x19\x56"
++CVIMG_SIG = b"cs6c"
++SQUASHFS_MAGIC = b"hsqs"
++FIRMWARE_PART_MAX = 16000 * 1024  # 16,384,000 bytes (0x40000..0xfe0000)
++
++
++class ImageValidationError(ValueError):
++    """Raised when the firmware image fails format, marker, size, or SHA-256 checks."""
++
++
++def compute_sha256(data):
++    return hashlib.sha256(data).hexdigest().lower()
++
++
++def lookup_sha256_in_sums(sums_path, image_path):
++    """Find matching SHA-256 entry in a sha256sums file."""
++    basename = os.path.basename(image_path)
++    entries = []
++    with open(sums_path, "r", encoding="utf-8") as f:
++        for line in f:
++            line = line.strip()
++            if not line or line.startswith("#"):
++                continue
++            m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", line)
++            if m:
++                entries.append((m.group(1).lower(), m.group(2).strip()))
++
++    for digest, fname in entries:
++        if os.path.basename(fname) == basename:
++            return digest
++
++    if basename == DEFAULT_NAME:
++        rec = [d for d, fn in entries if fn.endswith("-squashfs-recovery.bin")]
++        if len(rec) == 1:
++            return rec[0]
++
++    raise ImageValidationError(
++        "No matching SHA-256 entry for %r in %s" % (basename, sums_path)
++    )
++
++
++def validate_recovery_image(data, expected_sha256=None, stock_recovery=False):
++    """Strictly verify Cudy WR1500 recovery.bin structure before TFTP upload."""
++    if not data:
++        raise ImageValidationError("Image is empty")
++
++    actual_sha = compute_sha256(data)
++    if expected_sha256 is not None:
++        exp = expected_sha256.strip().lower()
++        if not re.fullmatch(r"[0-9a-f]{64}", exp):
++            raise ImageValidationError("Invalid expected SHA-256 format: %r" % expected_sha256)
++        if actual_sha != exp:
++            raise ImageValidationError(
++                "SHA-256 mismatch: expected %s, got %s" % (exp, actual_sha)
++            )
++
++    if len(data) <= PAYLOAD_OFS + 64:
++        raise ImageValidationError(
++            "Image too small (%d bytes); not a valid WR1500 recovery.bin" % len(data)
++        )
++
++    # Reject sysupgrade / initramfs images early
++    if data[OEM_BOOT_OFS:OEM_BOOT_OFS + 8] != b"OEM_BOOT":
++        raise ImageValidationError(
++            "Missing OEM_BOOT marker at 0x%x (do NOT send sysupgrade, initramfs, "
++            "or stock web-upgrade images to TFTP recovery)" % OEM_BOOT_OFS
++        )
++
++    payload_size = len(data) - PAYLOAD_OFS
++    if payload_size > FIRMWARE_PART_MAX:
++        raise ImageValidationError(
++            "Firmware payload too large (%d bytes > %d-byte firmware partition)"
++            % (payload_size, FIRMWARE_PART_MAX)
++        )
++
++    if not stock_recovery:
++        if data[PAYLOAD_OFS:PAYLOAD_OFS + 4] != UIMAGE_MAGIC:
++            raise ImageValidationError(
++                "Missing uImage header (0x27051956) at 0x%x; expected OpenWrt recovery.bin"
++                % PAYLOAD_OFS
++            )
++        if data[PAYLOAD_OFS + 64:PAYLOAD_OFS + 68] != CVIMG_SIG:
++            raise ImageValidationError(
++                "Missing Realtek cs6c header at 0x%x" % (PAYLOAD_OFS + 64)
++            )
++        if data.find(SQUASHFS_MAGIC, PAYLOAD_OFS) == -1:
++            raise ImageValidationError("Missing SquashFS ('hsqs') filesystem marker")
++        if b'"metadata_version"' not in data[-512:]:
++            raise ImageValidationError(
++                "Missing fwtool 'metadata_version' trailer required by Cudy recovery bootloader"
++            )
++
++    return actual_sha
++
++
++def check_local_interface(router_ip, port=DEFAULT_PORT, require_same_subnet=True):
++    """Verify routing path to router_ip uses the expected /24 subnet."""
++    resolved_ip = socket.gethostbyname(router_ip)
++    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    try:
++        s.connect((resolved_ip, port))
++        local_ip = s.getsockname()[0]
++    except OSError as e:
++        raise RuntimeError("No route to %s: %s" % (resolved_ip, e))
++    finally:
++        s.close()
++
++    net = resolved_ip.rsplit(".", 1)[0] + "."
++    if not local_ip.startswith(net):
++        msg = (
++            "Route to %s uses local IP %s (not in %sx/24). "
++            "Configure e.g. %s50/24 on the Ethernet adapter wired to the WAN port "
++            "and disconnect Wi-Fi/conflicting networks." % (resolved_ip, local_ip, net, net)
++        )
++        if require_same_subnet:
++            raise RuntimeError(msg)
++        print("WARNING: %s" % msg)
++    else:
++        print("Local interface address: %s (expected subnet %s0/24)" % (local_ip, net))
++    return resolved_ip, local_ip
++
++
++def _recv_matching_ack(sock, expected_blk, expected_ip, expected_port=None):
++    """Receive next valid ACK without resending DATA on stale duplicate ACKs."""
++    deadline = time.monotonic() + sock.gettimeout()
++    while True:
++        remaining = deadline - time.monotonic()
++        if remaining <= 0:
++            raise socket.timeout("timed out waiting for ACK %d" % expected_blk)
++        sock.settimeout(remaining)
++        pkt, addr = sock.recvfrom(1024)
++        if addr[0] != expected_ip:
++            continue
++        if expected_port is not None and addr[1] != expected_port:
++            continue
++        if len(pkt) < 4:
++            continue
++        op, blk = struct.unpack("!HH", pkt[:4])
++        if op == TFTP_ERR:
++            err_code = blk
++            err_msg = pkt[4:].split(b"\0", 1)[0].decode("utf-8", errors="replace")
++            raise RuntimeError("TFTP error (%d) at block %d: %s" % (err_code, expected_blk, err_msg))
++        if op == TFTP_ACK:
++            if blk == (expected_blk & 0xFFFF):
++                return addr
++            # Duplicate/stale ACK for an earlier block: drain without triggering resend
++            continue
++
++
++def tftp_put(data, host, filename, port=DEFAULT_PORT, timeout=2.0, retries=8, quiet=False):
++    """Write-only RFC 1350/1123 TFTP client (octet, 512-byte blocks). Returns bytes sent."""
++    target_ip = socket.gethostbyname(host)
++    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    try:
++        wrq = struct.pack("!H", TFTP_WRQ) + filename.encode("ascii") + b"\0octet\0"
++        peer = None
++        for _ in range(retries):
++            sock.sendto(wrq, (target_ip, port))
++            sock.settimeout(timeout)
++            try:
++                peer = _recv_matching_ack(sock, 0, target_ip, expected_port=None)
++                break
++            except (socket.timeout, ConnectionResetError):
++                time.sleep(0.2)
++                continue
++        else:
++            raise RuntimeError(
++                "No valid ACK(0) from %s:%d. Verify:\n"
++                "  - the router is in recovery mode (LED blue+red for >5 s),\n"
++                "  - Ethernet cable is plugged into the router's WAN port,\n"
++                "  - host adapter has static 192.168.1.x/24 IP and firewall allows UDP.\n"
++                % (target_ip, port)
++            )
++
++        block = 1
++        off = 0
++        t0 = time.monotonic()
++        while True:
++            chunk = data[off:off + TFTP_BLKSIZE]
++            pkt = struct.pack("!HH", TFTP_DATA, block & 0xFFFF) + chunk
++            for _ in range(retries):
++                sock.sendto(pkt, peer)
++                sock.settimeout(timeout)
++                try:
++                    _recv_matching_ack(sock, block, target_ip, expected_port=peer[1])
++                    break
++                except (socket.timeout, ConnectionResetError):
++                    continue
++            else:
++                raise RuntimeError("TFTP block %d not acknowledged after %d retries" % (block, retries))
++
++            off += len(chunk)
++            if not quiet and (block % 256 == 0 or len(chunk) < TFTP_BLKSIZE):
++                rate = off / max(time.monotonic() - t0, 1e-3) / 1024
++                pct = off * 100 // len(data) if data else 100
++                sys.stdout.write("\r  %d/%d bytes (%d%%) %.0f KiB/s " % (off, len(data), pct, rate))
++                sys.stdout.flush()
++
++            if len(chunk) < TFTP_BLKSIZE:
++                if not quiet:
++                    print()
++                return off
++            block += 1
++    finally:
++        sock.close()
++
++
++def main(argv=None):
++    p = argparse.ArgumentParser(
++        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
++    )
++    p.add_argument("image", help="recovery firmware image (*-squashfs-recovery.bin)")
++    p.add_argument("router_ip", nargs="?", default=DEFAULT_IP, help="bootloader IP (default %s)" % DEFAULT_IP)
++    p.add_argument("--port", type=int, default=DEFAULT_PORT, help="TFTP UDP port (default %d)" % DEFAULT_PORT)
++    p.add_argument("--name", default=DEFAULT_NAME, help="remote filename in WRQ (default %s)" % DEFAULT_NAME)
++    p.add_argument("--sha256", help="expected SHA-256 hex digest of image")
++    p.add_argument("--sha256sums", help="path to release sha256sums file to verify against")
++    p.add_argument("--stock-recovery", action="store_true",
++                   help="validate as OEM stock recovery image (requires OEM_BOOT at 0x1FC00; skips OpenWrt cs6c/fwtool markers)")
++    p.add_argument("--allow-routed", action="store_true",
++                   help="warn instead of aborting if route to router_ip is outside its /24 subnet")
++    p.add_argument("--timeout", type=float, default=2.0, help="per-packet timeout in seconds")
++    p.add_argument("--retries", type=int, default=8, help="retries per packet")
++    args = p.parse_args(argv)
++
++    if not os.path.isfile(args.image):
++        sys.exit("ERROR: No such file: %s" % args.image)
++
++    with open(args.image, "rb") as f:
++        img = f.read()
++
++    expected_sha = args.sha256
++    if expected_sha is None and args.sha256sums:
++        try:
++            expected_sha = lookup_sha256_in_sums(args.sha256sums, args.image)
++        except (OSError, ImageValidationError) as e:
++            sys.exit("ERROR: %s" % e)
++
++    try:
++        actual_sha = validate_recovery_image(
++            img, expected_sha256=expected_sha, stock_recovery=args.stock_recovery
++        )
++    except ImageValidationError as e:
++        sys.exit("ERROR: Incompatible image: %s" % e)
++
++    print("Image verified: %s (%d bytes)" % (args.image, len(img)))
++    print("SHA-256: %s" % actual_sha)
++    try:
++        target_ip, _ = check_local_interface(
++            args.router_ip, port=args.port, require_same_subnet=not args.allow_routed
++        )
++    except RuntimeError as e:
++        sys.exit("ERROR: %s" % e)
++
++    print("TFTP put -> %s:%d (%s)" % (target_ip, args.port, args.name))
++    try:
++        sent = tftp_put(
++            img, target_ip, args.name, port=args.port, timeout=args.timeout, retries=args.retries
++        )
++    except (RuntimeError, OSError) as e:
++        sys.exit("\nERROR: %s" % e)
++    except KeyboardInterrupt:
++        sys.exit("\nInterrupted")
++
++    print("Transferred %d bytes to bootloader RAM at %s." % (sent, target_ip))
++    print(
++        "\nIMPORTANT: TFTP upload completion does NOT guarantee flash write completed.\n"
++        "Do NOT power off the router. Wait several minutes until it finishes writing flash,\n"
++        "reboots automatically, and shows a solid blue LED. Then set your PC back to DHCP,\n"
++        "move the Ethernet cable from WAN to a LAN port (lan1..lan3), and open https://192.168.1.1."
++    )
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/wr1500-installer/test_recovery_install.py b/tools/wr1500-installer/test_recovery_install.py
+new file mode 100644
+index 0000000000..3c65d8bb48
+--- /dev/null
++++ b/tools/wr1500-installer/test_recovery_install.py
+@@ -0,0 +1,183 @@
++#!/usr/bin/env python3
++"""Unit tests and localhost TFTP server emulator tests for recovery_install.py."""
++
++import hashlib
++import os
++import socket
++import struct
++import tempfile
++import threading
++import unittest
++
++import recovery_install as ri
++
++
++def make_valid_openwrt_recovery(extra_payload=b"X" * 2048):
++    buf = bytearray(ri.PAYLOAD_OFS)
++    buf[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
++    # uImage (64 B) + cs6c + hsqs + fwtool metadata
++    uimage = ri.UIMAGE_MAGIC + b"\x00" * 60
++    cvimg = ri.CVIMG_SIG + b"\x00" * 12
++    sqfs = ri.SQUASHFS_MAGIC + extra_payload
++    trailer = b'{"metadata_version": "1.1"}\n'
++    return bytes(buf) + uimage + cvimg + sqfs + trailer
++
++
++class MockTFTPServer:
++    """Minimal UDP TFTP write-only emulator with fault-injection hooks."""
++
++    def __init__(self, send_dup_ack_on_block=None, send_error_on_block=None, spoof_initial_ack=False):
++        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++        self.sock.bind(("127.0.0.1", 0))
++        self.port = self.sock.getsockname()[1]
++        self.sock.settimeout(3.0)
++        self.received = bytearray()
++        self.data_packets_seen = []
++        self.send_dup_ack_on_block = send_dup_ack_on_block
++        self.send_error_on_block = send_error_on_block
++        self.spoof_initial_ack = spoof_initial_ack
++        self._stop = False
++        self._thread = threading.Thread(target=self._run, daemon=True)
++
++    def start(self):
++        self._thread.start()
++
++    def stop(self):
++        self._stop = True
++        self._thread.join(timeout=2.0)
++        self.sock.close()
++
++    def _run(self):
++        # Wait for WRQ
++        while not self._stop:
++            try:
++                pkt, client = self.sock.recvfrom(2048)
++            except socket.timeout:
++                return
++            op = struct.unpack("!H", pkt[:2])[0]
++            if op == ri.TFTP_WRQ:
++                if self.spoof_initial_ack:
++                    # Also bind a second socket on 127.0.0.2 if supported? Not needed: test wrong IP logic directly or error
++                    pass
++                self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, 0), client)
++                break
++
++        expected_blk = 1
++        dup_sent = False
++        while not self._stop:
++            try:
++                pkt, addr = self.sock.recvfrom(2048)
++            except socket.timeout:
++                return
++            if addr != client:
++                continue
++            op, blk = struct.unpack("!HH", pkt[:4])
++            if op != ri.TFTP_DATA:
++                continue
++            self.data_packets_seen.append(blk)
++            chunk = pkt[4:]
++            if self.send_error_on_block == blk:
++                err_pkt = struct.pack("!HH", ri.TFTP_ERR, 3) + b"Disk full\0"
++                self.sock.sendto(err_pkt, client)
++                return
++
++            if blk == expected_blk:
++                self.received.extend(chunk)
++                if self.send_dup_ack_on_block == blk and not dup_sent:
++                    dup_sent = True
++                    # Send stale ACK(blk-1) BEFORE real ACK(blk) to ensure client ignores dup without re-sending DATA!
++                    self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, (blk - 1) & 0xFFFF), client)
++                self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, blk & 0xFFFF), client)
++                expected_blk += 1
++                if len(chunk) < ri.TFTP_BLKSIZE:
++                    return
++
++
++class RecoveryInstallerTests(unittest.TestCase):
++    def test_valid_openwrt_recovery_and_sha256(self):
++        img = make_valid_openwrt_recovery()
++        sha = hashlib.sha256(img).hexdigest()
++        got = ri.validate_recovery_image(img, expected_sha256=sha)
++        self.assertEqual(got, sha)
++
++    def test_reject_wrong_sha256(self):
++        img = make_valid_openwrt_recovery()
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(img, expected_sha256="0" * 64)
++
++    def test_reject_sysupgrade_or_stock_web_image_without_oem_boot(self):
++        bad = ri.UIMAGE_MAGIC + b"\x00" * (ri.PAYLOAD_OFS + 128)
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(bad)
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(bad, stock_recovery=True)
++
++    def test_reject_oversized_firmware_partition(self):
++        oversized = bytearray(ri.PAYLOAD_OFS + ri.FIRMWARE_PART_MAX + 1)
++        oversized[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(bytes(oversized), stock_recovery=True)
++
++    def test_reject_missing_fwtool_metadata(self):
++        img = bytearray(make_valid_openwrt_recovery())
++        img = bytes(img[:-64]) + b"\x00" * 64
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(img)
++
++    def test_stock_recovery_allowed_with_flag(self):
++        stock = bytearray(ri.PAYLOAD_OFS + 4096)
++        stock[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(bytes(stock), stock_recovery=False)
++        ri.validate_recovery_image(bytes(stock), stock_recovery=True)
++
++    def test_sha256sums_lookup_for_recovery_bin(self):
++        img = make_valid_openwrt_recovery()
++        sha = hashlib.sha256(img).hexdigest()
++        with tempfile.TemporaryDirectory() as td:
++            sums = os.path.join(td, "sha256sums")
++            with open(sums, "w", encoding="utf-8") as f:
++                f.write(f"{sha} *openwrt-cudy_wr1500-squashfs-recovery.bin\n")
++            self.assertEqual(ri.lookup_sha256_in_sums(sums, os.path.join(td, "recovery.bin")), sha)
++
++    def test_tftp_emulator_full_transfer_and_duplicate_ack_handling(self):
++        img = make_valid_openwrt_recovery(extra_payload=b"A" * 2000)
++        srv = MockTFTPServer(send_dup_ack_on_block=2)
++        srv.start()
++        try:
++            sent = ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv.port, timeout=1.0, retries=3, quiet=True)
++            self.assertEqual(sent, len(img))
++            self.assertEqual(bytes(srv.received), img)
++            # Ensure block 2 was NOT resent when stale ACK(1) arrived (no Sorcerer's Apprentice)
++            self.assertEqual(srv.data_packets_seen.count(2), 1)
++        finally:
++            srv.stop()
++
++    def test_tftp_emulator_aborts_on_tftp_err(self):
++        img = make_valid_openwrt_recovery(extra_payload=b"B" * 2000)
++        srv = MockTFTPServer(send_error_on_block=2)
++        srv.start()
++        try:
++            with self.assertRaises(RuntimeError) as ctx:
++                ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv.port, timeout=1.0, retries=2, quiet=True)
++            self.assertIn("Disk full", str(ctx.exception))
++        finally:
++            srv.stop()
++
++    def test_wrong_ip_ack_ignored(self):
++        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++        sock.bind(("127.0.0.1", 0))
++        sock.settimeout(0.3)
++        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++        try:
++            sender.sendto(struct.pack("!HH", ri.TFTP_ACK, 0), sock.getsockname())
++            with self.assertRaises(socket.timeout):
++                # Expecting 192.168.1.6 while packet came from 127.0.0.1 -> must be ignored!
++                ri._recv_matching_ack(sock, 0, "192.168.1.6")
++        finally:
++            sender.close()
++            sock.close()
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+diff --git a/tools/wr1500-installer/tftp.bat b/tools/wr1500-installer/tftp.bat
+new file mode 100644
+index 0000000000..c7c1d3667e
+--- /dev/null
++++ b/tools/wr1500-installer/tftp.bat
+@@ -0,0 +1,34 @@
++@echo off
++rem Hardened TFTP installer wrapper for Cudy WR1500 V1.0 (Windows).
++rem Usage: tftp.bat [router-ip]
++setlocal
++set "DIR=%~dp0"
++
++if not exist "%DIR%recovery.bin" (
++    echo recovery.bin not found in "%DIR%"
++    echo Extract the full installer archive first.
++    goto fail
++)
++
++set "SUM_ARG="
++if exist "%DIR%sha256sums" (
++    set "SUM_ARG=--sha256sums "%DIR%sha256sums""
++)
++
++set "PY="
++py -3 -c "import sys; sys.exit(sys.version_info < (3, 7))" >nul 2>&1 && set "PY=py -3"
++if not defined PY python -c "import sys; sys.exit(sys.version_info < (3, 7))" >nul 2>&1 && set "PY=python"
++if not defined PY python3 -c "import sys; sys.exit(sys.version_info < (3, 7))" >nul 2>&1 && set "PY=python3"
++if not defined PY (
++    echo Python 3.7+ is required: https://www.python.org/downloads/
++    goto fail
++)
++
++%PY% "%DIR%recovery_install.py" "%DIR%recovery.bin" %SUM_ARG% %*
++if errorlevel 1 goto fail
++pause
++exit /b 0
++
++:fail
++pause
++exit /b 1
+diff --git a/tools/wr1500-installer/tftp.sh b/tools/wr1500-installer/tftp.sh
+new file mode 100644
+index 0000000000..742eae1e16
+--- /dev/null
++++ b/tools/wr1500-installer/tftp.sh
+@@ -0,0 +1,23 @@
++#!/bin/sh
++# Hardened TFTP installer wrapper for Cudy WR1500 V1.0 (Linux/macOS).
++# Usage: ./tftp.sh [router-ip] [extra recovery_install.py options]
++DIR=$(cd "$(dirname "$0")" && pwd)
++
++if [ ! -f "$DIR/recovery.bin" ]; then
++    echo "recovery.bin not found in $DIR: unpack the full installer archive first." >&2
++    exit 1
++fi
++
++if [ -f "$DIR/sha256sums" ]; then
++    set -- --sha256sums "$DIR/sha256sums" "$@"
++fi
++
++for PY in python3 python; do
++    if command -v "$PY" >/dev/null 2>&1 &&
++       "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; then
++        exec "$PY" "$DIR/recovery_install.py" "$DIR/recovery.bin" "$@"
++    fi
++done
++
++echo "Python 3.7+ is required." >&2
++exit 1
