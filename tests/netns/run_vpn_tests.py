@@ -459,9 +459,20 @@ def run_all(report_json_path):
             for _ in range(3):
                 assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s07_wg.pcap")
+            p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s07_w0.pcap 'port 51820'")
+            time.sleep(0.2)
             ok_v, err_v = lab.probe_http("203.0.113.80")
+            p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
+            p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
             if not ok_v:
-                print("S07_DBG:", err_v, ns_exec("ns_router", "ip route show table 100; ip route show table 200; ip rule; wg show wg0", check=False).stdout.strip())
+                wg_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_wg.pcap", check=False).stdout.strip()
+                w0_d = run(f"tcpdump -nn -r {lab.tmpdir}/s07_w0.pcap", check=False).stdout.strip()
+                t1 = ns_exec("ns_router", "ip route show table main; ip route get 198.51.100.10 mark 0x200000; ip route get 203.0.113.80 mark 0x100000 iif br_lan", check=False).stdout.strip()
+                ns_exec("ns_router", "ip rule del pref 80; ip rule del pref 120; ip rule del pref 121", check=False)
+                t2_ok, t2_out = lab.probe_http("203.0.113.80")
+                print("S07_DBG:", err_v, "\nROUTES:\n", t1, "\nS07_WG:\n", wg_d, "\nS07_W0:\n", w0_d, "\nWITHOUT_80_120:", t2_ok, t2_out)
+                lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             return (ok_v and cnt == 0), f"reloaded={ok_v} leaks={cnt}", dump or "0 leaks"
         rec("S07", "Policy engine restarted", "0 packet leaks across atomic reloads", s07)
 
