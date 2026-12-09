@@ -309,7 +309,7 @@ conf-file={self.dns_conf}
 
     def start_wan_capture(self, name, bpf="ip or ip6"):
         pcap = os.path.join(self.tmpdir, f"{name}.pcap")
-        p = ns_popen("ns_wan", f"tcpdump -U -nn -i wan_isp -w {pcap} '{bpf}'")
+        p = ns_popen("ns_wan", f"exec tcpdump -U -nn -i wan_isp -w {pcap} '{bpf}'")
         time.sleep(0.25)
         return p, pcap
 
@@ -373,10 +373,16 @@ def run_all(report_json_path):
         time.sleep(0.4)
 
         # S01
-        rec("S01", "Normal WireGuard operation", "VPN via vps, DIRECT via wan, router output via vps/wan", lambda: (
-            lambda v, d, r: ((v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1]),
-                             f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", "Verified normal split traffic")
-        )(lab.probe_http("203.0.113.80"), lab.probe_http("198.51.100.80"), lab.probe_http("203.0.113.80", ns="ns_router")))
+        def s01():
+            v = lab.probe_http("203.0.113.80")
+            d = lab.probe_http("198.51.100.80")
+            r = lab.probe_http("203.0.113.80", ns="ns_router")
+            dbg = ""
+            if not (r[0] and "OK:vps" in r[1]):
+                dbg = ns_exec("ns_router", "ip rule; ip route show table 100; ip route get 203.0.113.80 mark 0x00100000; wg show wg0", check=False).stdout.strip()
+            ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
+            return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
+        rec("S01", "Normal WireGuard operation", "VPN via vps, DIRECT via wan, router output via vps/wan", s01)
 
         # S02
         def s02():
@@ -393,7 +399,9 @@ def run_all(report_json_path):
         # S03
         def s03():
             cap, pcap = lab.start_wan_capture("s03", "host 203.0.113.80")
-            ns_exec("ns_wan", "nft add table inet dropwg && nft add chain inet dropwg fwd '{ type filter hook forward priority 0; }' && nft add rule inet dropwg fwd udp dport 51820 drop")
+            dropwg = os.path.join(lab.tmpdir, "dropwg.nft")
+            open(dropwg, "w").write("table inet dropwg {\n  chain fwd {\n    type filter hook forward priority 0; policy accept;\n    udp dport 51820 drop\n  }\n}\n")
+            ns_exec("ns_wan", f"nft -f {dropwg}")
             ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
             ns_exec("ns_wan", "nft delete table inet dropwg")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
