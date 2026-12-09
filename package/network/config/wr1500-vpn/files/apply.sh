@@ -838,7 +838,14 @@ if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
 		# Populate table 100 ONLY if wg interface is UP
 		if ip link show dev "$WG_IF" 2>/dev/null | grep -q 'UP'; then
 			ip route replace default dev "$WG_IF" table 100 2>/dev/null || true
-			command -v wg >/dev/null 2>&1 && wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
+			if command -v wg >/dev/null 2>&1; then
+				wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
+				# Reset stale kernel peer endpoint dst_cache / src4 on WAN IP changes
+				wg show "$WG_IF" endpoints 2>/dev/null | while IFS="$(printf '\t')" read -r _pk _ep; do
+					[ -n "$_pk" ] && [ -n "$_ep" ] && [ "$_ep" != "(none)" ] && \
+						wg set "$WG_IF" peer "$_pk" endpoint "$_ep" 2>/dev/null || true
+				done
+			fi
 		else
 			ip route flush table 100 2>/dev/null || true
 		fi
