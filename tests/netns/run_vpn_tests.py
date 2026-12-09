@@ -115,7 +115,7 @@ class NetnsLab:
         ns_exec("ns_router", "ip link set wan0 up")
         ns_exec("ns_router", f"ip route add default via {self.wan_gw} dev {self.wan_dev}")
         ns_exec("ns_router", "ip -6 route add default via 2001:db8:0::1 dev wan0")
-        ns_exec("ns_router", "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1")
+        ns_exec("ns_router", "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.promote_secondaries=1 net.ipv4.conf.all.src_valid_mark=1 net.ipv4.conf.all.rp_filter=0")
 
         ns_exec("ns_wan", "ip addr add 192.0.2.1/24 dev wan_isp")
         ns_exec("ns_wan", "ip -6 addr add 2001:db8:0::1/64 dev wan_isp")
@@ -154,7 +154,7 @@ class NetnsLab:
 
         ns_exec("ns_router", "ip link add dev wg0 type wireguard")
         ns_exec("ns_router", f"wg set wg0 fwmark 0x00200000 private-key {r_priv_f} peer {self.v_pub} persistent-keepalive 25 allowed-ips 0.0.0.0/0 endpoint 198.51.100.10:51820")
-        ns_exec("ns_router", "ip addr add 10.66.66.2/24 dev wg0 && ip link set wg0 up mtu 1412")
+        ns_exec("ns_router", "ip addr add 10.66.66.2/24 dev wg0 && ip link set wg0 up mtu 1412 && sysctl -qw net.ipv4.conf.wg0.rp_filter=0")
 
         fw4_nft = os.path.join(self.tmpdir, "fw4.nft")
         open(fw4_nft, "w").write("""
@@ -297,6 +297,7 @@ LAN_NET4="192.168.1.0/24"
             self.dnsmasq_proc.wait(timeout=2)
         base_conf = os.path.join(self.tmpdir, "dnsmasq_base.conf")
         open(base_conf, "w").write(f"""no-daemon
+user=root
 bind-interfaces
 interface=br_lan
 listen-address=192.168.1.1
@@ -400,7 +401,7 @@ def run_all(report_json_path):
         def s03():
             cap, pcap = lab.start_wan_capture("s03", "host 203.0.113.80")
             dropwg = os.path.join(lab.tmpdir, "dropwg.nft")
-            open(dropwg, "w").write("table inet dropwg {\n  chain fwd {\n    type filter hook forward priority 0; policy accept;\n    udp dport 51820 drop\n  }\n}\n")
+            open(dropwg, "w").write("table inet dropwg {\n  chain drop_wg_fwd {\n    type filter hook forward priority 0; policy accept;\n    udp dport 51820 drop\n  }\n}\n")
             ns_exec("ns_wan", f"nft -f {dropwg}")
             ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
             ns_exec("ns_wan", "nft delete table inet dropwg")
@@ -572,6 +573,7 @@ def run_all(report_json_path):
             ns_exec("ns_router", "ip link set wg0 down")
             pcli.wait(timeout=4)
             ns_exec("ns_router", "ip link set wg0 up")
+            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
             return (pcli.returncode != 0 and cnt == 0), f"tcp_killed={pcli.returncode!=0} leaks={cnt}", dump or "0 WAN leaks"
         rec("S17", "Established TCP mid-stream wg0 drop", "Existing conntrack TCP cannot leak via WAN", s17)
@@ -581,8 +583,10 @@ def run_all(report_json_path):
             cap, pcap = lab.start_wan_capture("s18", "host 203.0.113.80")
             u_dir = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(1.2); s.sendto(b\'hi\',(\'198.51.100.80\',4443)); print(s.recvfrom(64)[0])"', check=False)
             ns_exec("ns_router", "ip link set wg0 down")
+            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             u_blk = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(0.8); s.sendto(b\'no\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
             ns_exec("ns_router", "ip link set wg0 up")
+            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
             return ("UDP:wan:hi" in u_dir.stdout and u_blk.returncode != 0 and cnt == 0), f"direct_udp_ok={'UDP:wan:hi' in u_dir.stdout} leaks={cnt}", dump or "0 leaks"
         rec("S18", "UDP traffic policy & leak isolation", "DIRECT UDP passes; VPN UDP blocked when down", s18)
@@ -592,8 +596,10 @@ def run_all(report_json_path):
             cap, pcap = lab.start_wan_capture("s19", "host 203.0.113.80")
             q_vpn = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(1.2); s.sendto(b\'quic\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
             ns_exec("ns_router", "ip link set wg0 down")
+            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             q_blk = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(0.8); s.sendto(b\'quic\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
             ns_exec("ns_router", "ip link set wg0 up")
+            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
             return ("UDP:vps:quic" in q_vpn.stdout and q_blk.returncode != 0 and cnt == 0), f"quic_vpn={'UDP:vps:quic' in q_vpn.stdout} leaks={cnt}", dump or "0 leaks"
         rec("S19", "QUIC (UDP/443) traffic handling", "QUIC goes via wg0; blocked when wg0 down", s19)
