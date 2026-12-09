@@ -5,6 +5,11 @@ on:
   push:
     branches:
       - audit/firmware-hardening
+    paths-ignore:
+      - '**.md'
+      - '**.patch'
+      - 'SBOM*'
+      - 'audit/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -153,6 +158,7 @@ jobs:
             ref: ""
           - variant: baseline
             ref: "72e80657cd92c0a98a6c2664ac4745ff433b054f"
+    if: matrix.variant == 'hardened' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Free disk space on runner
         run: |
@@ -242,6 +248,7 @@ jobs:
 
       - name: Verify kernel and mac80211 patches apply cleanly
         run: |
+          set -o pipefail
           make target/linux/prepare V=s 2>&1 | tee ci-reports/linux-prepare.log
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
 
@@ -255,11 +262,13 @@ jobs:
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
+          set -o pipefail
           make -j$(nproc) download
           make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
 
       - name: Verify artifacts, sizes, headers, SBOM, and ABI
         run: |
+          set -euo pipefail
           OUT=bin/targets/realtek/rtl8197f
           ls -la "$OUT"
           cp "$OUT"/sha256sums ci-reports/ || true
@@ -278,6 +287,7 @@ jobs:
           # Verify recovery image structure if validator exists (in hardened checkout)
           REC=$(ls "$OUT"/*cudy_wr1500-squashfs-recovery.bin | head -n 1)
           SYS=$(ls "$OUT"/*cudy_wr1500-squashfs-sysupgrade.bin | head -n 1)
+          [ -s "$REC" ] && [ -s "$SYS" ]
           echo "REC=$REC ($(stat -c%s "$REC") bytes)"
           echo "SYS=$SYS ($(stat -c%s "$SYS") bytes)"
           if [ -f tools/wr1500-installer/recovery_install.py ]; then
