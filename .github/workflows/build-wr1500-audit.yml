@@ -156,9 +156,6 @@ jobs:
         include:
           - variant: hardened
             ref: ""
-          - variant: baseline
-            ref: "72e80657cd92c0a98a6c2664ac4745ff433b054f"
-    if: matrix.variant == 'hardened' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Free disk space on runner
         run: |
