@@ -10,6 +10,9 @@ on:
       - '**.patch'
       - 'SBOM*'
       - 'audit/**'
+      - 'resolved.config'
+      - 'manifest*'
+      - 'sha256sums'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -30,13 +33,14 @@ jobs:
       - name: Install analysis tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cppcheck shellcheck nftables python3
+          sudo apt-get install -y cppcheck shellcheck nftables python3 gawk
 
-      - name: Verify unified diff patch hunks, shell syntax, and ShellCheck
+      - name: Verify unified diff hunks, shell syntax, ShellCheck, Punycode & JSON
         run: |
+          set -euo pipefail
           mkdir -p reports
           python3 - <<'PY'
-          import glob, os, re
+          import glob, json, re, subprocess
           HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
           patches = sorted({
               *glob.glob("package/kernel/mac80211/patches/rtl/*.patch"),
@@ -78,28 +82,49 @@ jobs:
           if errors:
               print("\n".join(errors))
               raise SystemExit(1)
+
+          for jp in [
+              "package/utils/luci-app-wr1500-vpn/root/usr/share/luci/menu.d/luci-app-wr1500-vpn.json",
+              "package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json",
+          ]:
+              json.load(open(jp, encoding="utf-8"))
+          print("LUCI_JSON_OK")
+
+          # Verify RFC 3492 punycode.awk against Python IDNA across Cyrillic/ASCII edge cases
+          cases = [".бел", "бел", ".рф", "пример.рф", "суб.ТЕСТ-1.БЕЛ", "Bank.BY", "*.ru", "invalid..domain", "bad space.by", "-bad.by"]
+          got = subprocess.check_output(
+              ["mawk", "-f", "package/network/config/wr1500-vpn/files/punycode.awk"],
+              input=("\n".join(cases) + "\n").encode("utf-8"),
+              env={"LC_ALL": "C"},
+          ).decode("utf-8").splitlines()
+          for c, g in zip(cases, got):
+              s = "." + c.strip()[2:] if c.strip().startswith("*.") else c.strip()
+              lead = "." if s.startswith(".") else ""
+              core = s[1:] if lead else s
+              exp = "INVALID" if (" " in core or ".." in core or core.startswith("-")) else (lead + core.lower().encode("idna").decode("ascii"))
+              assert g == exp, f"Punycode mismatch for {c}: got={g}, exp={exp}"
+          print("PUNYCODE_AWK_OK cases=", len(cases))
           PY
 
-          shellcheck -s sh -e SC1091 \
-            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
-            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
-            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
-            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
-            tools/wr1500-installer/tftp.sh \
-            profiles/wr1500-vpn-pbr/verify-profile.sh 2>&1 | tee reports/shellcheck.txt || true
-
-          for s in \
-            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
-            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
-            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
-            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
-            tools/wr1500-installer/tftp.sh \
-            profiles/wr1500-vpn-pbr/verify-profile.sh; do
+          # Strict sh -n and ShellCheck (no suppressed failures on audit scripts!)
+          STRICT_SCRIPTS="
+            package/network/config/wr1500-vpn/files/apply.sh
+            package/network/config/wr1500-vpn/files/wr1500-vpn.init
+            package/network/config/wr1500-vpn/files/30-wr1500-vpn.hotplug
+            package/network/config/wr1500-vpn/files/95-wr1500-vpn.uci-defaults
+            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults
+            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
+            tools/wr1500-installer/tftp.sh
+            profiles/wr1500-vpn-pbr/verify-profile.sh
+          "
+          for s in $STRICT_SCRIPTS package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network; do
             sh -n "$s"
           done
+          shellcheck -s sh -e SC1091,SC3043 -S warning $STRICT_SCRIPTS 2>&1 | tee reports/shellcheck.txt
 
       - name: Run installer unit and TFTP emulator tests
         run: |
+          set -euo pipefail
           python3 -B -m unittest discover -s tools/wr1500-installer -v
           python3 -B - <<'PY'
           import os, struct, subprocess, tempfile
@@ -115,8 +140,10 @@ jobs:
               print(f"CVIMG_OK sig={sig} flen={flen} cksum16=0x{cksum:04x}")
           PY
 
-      - name: Validate nftables kill switch syntax
+      - name: Validate legacy nftables profile syntax & run cppcheck
         run: |
+          set -euo pipefail
+          mkdir -p reports
           {
             echo "table inet wr1500_test {"
             cat profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
@@ -124,9 +151,6 @@ jobs:
           } > /tmp/ks_test.nft
           sudo nft -c -f /tmp/ks_test.nft
 
-      - name: Run cppcheck on custom C drivers and utilities
-        run: |
-          mkdir -p reports
           cppcheck --enable=warning,style,performance,portability --suppress=missingIncludeSystem \
             --inline-suppr \
             target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c \
@@ -139,6 +163,7 @@ jobs:
             2>&1 | tee reports/cppcheck.txt
 
       - name: Upload static analysis report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: static-analysis-reports
@@ -146,16 +171,44 @@ jobs:
             reports/cppcheck.txt
             reports/shellcheck.txt
 
+  netns-vpn-tests:
+    name: Linux Netns WireGuard Kill Switch & Leak Suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux networking test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools dnsmasq nftables tcpdump iproute2 curl python3 gawk
+          dnsmasq --version | head -n 3
+          nft --version
+
+      - name: Run 29-scenario Linux netns & packet-capture suite
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          sudo python3 -B tests/netns/run_vpn_tests.py --report-json reports/netns_test_results.json
+
+      - name: Upload netns VPN test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wr1500-netns-test-report
+          path: reports/netns_test_results.json
+
   build-firmware:
     name: Build Firmware (${{ matrix.variant }})
+    needs: [static-and-unit-tests, netns-vpn-tests]
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: hardened
-            ref: ""
+          - variant: repro-pass-1
+          - variant: repro-pass-2
     steps:
       - name: Free disk space on runner
         run: |
@@ -167,11 +220,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Switch to target ref if baseline
-        if: matrix.ref != ''
-        run: |
-          git checkout "${{ matrix.ref }}"
-
       - name: Restore OpenWrt cache (dl, ccache, host tools & toolchain)
         uses: actions/cache@v4
         with:
@@ -182,9 +230,9 @@ jobs:
             staging_dir/hostpkg
             staging_dir/toolchain-*
             staging_dir/stamp
-          key: openwrt-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
+          key: openwrt-p3-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
           restore-keys: |
-            openwrt-${{ matrix.variant }}-
+            openwrt-p3-${{ matrix.variant }}-
             openwrt-hardened-
 
       - name: Install OpenWrt build dependencies
@@ -195,46 +243,53 @@ jobs:
             python3 python3-setuptools python3-pyelftools rsync swig unzip \
             zlib1g-dev file wget qemu-utils ccache
 
-      - name: Configure feeds and .config
+      - name: Configure persistent APK signing key if secret configured
+        env:
+          APK_PRIV: ${{ secrets.WR1500_APK_SIGNING_KEY_PEM }}
+          APK_PUB: ${{ secrets.WR1500_APK_VERIFY_KEY_PEM }}
         run: |
-          if [ "${{ matrix.variant }}" = "baseline" ]; then
-            # Pin baseline feeds to feeds.buildinfo (without unavailable local custom-feed)
-            cat <<'EOF' > feeds.conf.default
-          src-git packages https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8
-          src-git luci https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e
-          src-git routing https://git.openwrt.org/feed/routing.git^cc66db23430a923df3fe7941a097c5fd4040087b
-          src-git telephony https://git.openwrt.org/feed/telephony.git^2618106d5846a4a542fdf5809f0d3ed228ce439b
-          src-git video https://github.com/openwrt/video.git^094bf58da6682f895255a35a84349a79dab4bf95
-          EOF
-            ./scripts/feeds update -a
-            ./scripts/feeds install -a
-            cat <<'EOF' > .config
-          CONFIG_TARGET_realtek=y
-          CONFIG_TARGET_realtek_rtl8197f=y
-          CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
-          CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y
-          # CONFIG_KERNEL_KALLSYMS is not set
-          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
-          CONFIG_PACKAGE_luci=y
-          CONFIG_PACKAGE_luci-app-cpuclk=y
-          CONFIG_PACKAGE_luci-app-pbr=y
-          CONFIG_PACKAGE_luci-app-smartdns=y
-          CONFIG_PACKAGE_luci-proto-wireguard=y
-          CONFIG_PACKAGE_pbr=y
-          CONFIG_PACKAGE_smartdns=y
-          CONFIG_PACKAGE_wireguard-tools=y
-          CONFIG_PACKAGE_kmod-wireguard=y
-          EOF
+          set -euo pipefail
+          if [ -n "$APK_PRIV" ] && [ -n "$APK_PUB" ]; then
+            printf '%s\n' "$APK_PRIV" > private-key.pem
+            printf '%s\n' "$APK_PUB" > public-key.pem
+            chmod 600 private-key.pem
+            echo "SIGNING_KEY_STRATEGY=persistent_secret" > signing_strategy.txt
           else
-            ./scripts/feeds update -a
-            ./scripts/feeds install -a
-            cp configs/cudy_wr1500_hardened.config .config
+            echo "SIGNING_KEY_STRATEGY=ephemeral_per_build" > signing_strategy.txt
           fi
+
+      - name: Configure feeds and hardened .config
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          cp configs/cudy_wr1500_hardened.config .config
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           mkdir -p ci-reports
           cp .config ci-reports/resolved.config
           ./scripts/diffconfig.sh > ci-reports/diffconfig.txt
+
+          # Enforce hardened flags actually survived make defconfig
+          for sym in \
+            CONFIG_IMAGEOPT=y \
+            CONFIG_VERSIONOPT=y \
+            CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y \
+            CONFIG_KERNEL_KALLSYMS=y \
+            CONFIG_PKG_ASLR_PIE_REGULAR=y \
+            CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y \
+            CONFIG_PKG_FORTIFY_SOURCE_2=y \
+            CONFIG_PKG_RELRO_FULL=y \
+            CONFIG_SIGNED_PACKAGES=y \
+            CONFIG_SIGNATURE_CHECK=y \
+            CONFIG_JSON_CYCLONEDX_SBOM=y \
+            CONFIG_PACKAGE_dnsmasq-full=y \
+            CONFIG_PACKAGE_dnsmasq_full_nftset=y \
+            CONFIG_PACKAGE_wr1500-vpn=y \
+            CONFIG_PACKAGE_luci-app-wr1500-vpn=y; do
+            grep -qx "$sym" ci-reports/resolved.config || { echo "MISSING REQUIRED CONFIG: $sym"; exit 1; }
+          done
+          grep -qx 'CONFIG_VERSION_REPO="file:///etc/apk/local-repo"' ci-reports/resolved.config
 
       - name: Build host tools (tools/install)
         env:
@@ -255,7 +310,7 @@ jobs:
         run: |
           make -j$(nproc) toolchain/install
 
-      - name: Download sources and build firmware
+      - name: Download sources and build firmware cleanly
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
@@ -263,40 +318,51 @@ jobs:
           make -j$(nproc) download
           make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
 
-      - name: Verify artifacts, sizes, headers, SBOM, and ABI
+      - name: Verify artifacts, sizes, headers, installer --dry-run, and ABI
         run: |
           set -euo pipefail
           OUT=bin/targets/realtek/rtl8197f
           ls -la "$OUT"
-          cp "$OUT"/sha256sums ci-reports/ || true
-          cp "$OUT"/*.manifest ci-reports/ || true
-          cp "$OUT"/profiles.json ci-reports/ || true
-          cp "$OUT"/version.buildinfo ci-reports/ || true
-          cp "$OUT"/config.buildinfo ci-reports/ || true
-          cp "$OUT"/feeds.buildinfo ci-reports/ || true
-          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \; || true
-          find bin/targets/realtek/rtl8197f/packages -name 'packages.adb' -exec ls -la {} \; || true
-          ls -la private-key.pem public-key.pem || true
+          cp "$OUT"/sha256sums ci-reports/
+          cp "$OUT"/*.manifest ci-reports/
+          cp "$OUT"/profiles.json ci-reports/
+          cp "$OUT"/version.buildinfo ci-reports/
+          cp "$OUT"/config.buildinfo ci-reports/
+          cp "$OUT"/feeds.buildinfo ci-reports/
+          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \;
+          cp signing_strategy.txt ci-reports/
+          [ -s "$OUT/packages/packages.adb" ]
+          [ -s ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json ]
 
-          # Extract compiler warnings from build logs
-          grep -rnE "warning:" logs/ | head -n 500 > ci-reports/compiler_warnings.txt || true
+          {
+            echo "VARIANT=${{ matrix.variant }}"
+            echo "GIT_COMMIT=$(git rev-parse HEAD)"
+            echo "SOURCE_DATE_EPOCH=$(./scripts/get_source_date_epoch.sh 2>/dev/null || echo unknown)"
+            echo "UNAME=$(uname -a)"
+            echo "HOST_GCC=$(gcc --version | head -n 1)"
+            cat signing_strategy.txt
+          } > ci-reports/build_env.txt
 
-          # Verify recovery image structure if validator exists (in hardened checkout)
+          grep -rnE "warning:" logs/ | head -n 1000 > ci-reports/compiler_warnings.txt || true
+
           REC=$(ls "$OUT"/*cudy_wr1500-squashfs-recovery.bin | head -n 1)
           SYS=$(ls "$OUT"/*cudy_wr1500-squashfs-sysupgrade.bin | head -n 1)
           [ -s "$REC" ] && [ -s "$SYS" ]
           echo "REC=$REC ($(stat -c%s "$REC") bytes)"
           echo "SYS=$SYS ($(stat -c%s "$SYS") bytes)"
-          if [ -f tools/wr1500-installer/recovery_install.py ]; then
-            python3 -B -c "
-          import tools.wr1500_installer.recovery_install as ri
-          " 2>/dev/null || PYTHONPATH=tools/wr1500-installer python3 -B -c "
-          import recovery_install as ri, hashlib
-          d = open('$REC', 'rb').read()
-          sha = ri.validate_recovery_image(d)
-          print('RECOVERY_VALIDATED:', sha, 'payload_bytes=', len(d)-ri.PAYLOAD_OFS)
-          "
-          fi
+          python3 -B tools/wr1500-installer/recovery_install.py "$REC" \
+            --sha256sums "$OUT/sha256sums" --profiles "$OUT/profiles.json" --dry-run
+
+      - name: Scan original CycloneDX SBOM for vulnerabilities (pass 1)
+        if: matrix.variant == 'repro-pass-1'
+        run: |
+          set -euo pipefail
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sudo sh -s -- -b /usr/local/bin
+          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          grype "sbom:ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json" -o json > ci-reports/grype-sbom.json || true
+          trivy sbom ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json --format json --output ci-reports/trivy-sbom.json || true
+          grype "sbom:ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json" -o table > ci-reports/grype-sbom.txt || true
+          trivy sbom ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json --format table > ci-reports/trivy-sbom.txt || true
 
       - name: Upload firmware build artifacts and logs
         if: always()
