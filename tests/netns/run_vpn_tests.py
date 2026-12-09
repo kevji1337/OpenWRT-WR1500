@@ -386,17 +386,20 @@ def run_all(report_json_path):
             v = lab.probe_http("203.0.113.80")
             d = lab.probe_http("198.51.100.80")
             dbg = ""
+            ns_exec("ns_router", "nft add table inet dbg_trace && nft add chain inet dbg_trace out '{ type filter hook output priority -300; }' && nft add rule inet dbg_trace out ip daddr 203.0.113.80 meta nftrace set 1", check=False)
+            p_tr = ns_popen("ns_router", "exec nft monitor trace")
             p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s01_wg.pcap")
             p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s01_w0.pcap")
             time.sleep(0.2)
             r = lab.probe_http("203.0.113.80", ns="ns_router")
+            p_tr.terminate(); tr_out = p_tr.communicate(timeout=2)[0]
             p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
             p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
+            ns_exec("ns_router", "nft delete table inet dbg_trace", check=False)
             if not (r[0] and "OK:vps" in r[1]):
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_wg.pcap", check=False).stdout.strip()
                 w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_w0.pcap", check=False).stdout.strip()
-                r_dbg = ns_exec("ns_router", "ip route get 203.0.113.80 from 192.0.2.2 mark 0x00100000; ip route get 203.0.113.80; ip route show table 100; lsmod | grep -E 'nft|nf_|wireguard' || true", check=False).stdout.strip()
-                dbg = f"WG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}\nROUTER:\n{r_dbg}"
+                dbg = f"NFTRACE:\n{tr_out[:2500]}\nWG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}"
                 print("S01_DBG:", dbg)
             ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
             return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
@@ -524,18 +527,22 @@ def run_all(report_json_path):
         # S12
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80 or port 51820")
+            ns_exec("ns_router", "nft add table inet dbg_trace && nft add chain inet dbg_trace out '{ type filter hook output priority -300; }' && nft add rule inet dbg_trace out udp dport 51820 meta nftrace set 1", check=False)
+            p_tr = ns_popen("ns_router", "exec nft monitor trace")
             p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s12_wg.pcap")
             p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s12_w0.pcap")
             time.sleep(0.2)
             ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
             ok_v, err_v = lab.probe_http("203.0.113.80")
+            p_tr.terminate(); tr_out = p_tr.communicate(timeout=2)[0]
             p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
             p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
+            ns_exec("ns_router", "nft delete table inet dbg_trace", check=False)
             if not ok_v:
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_wg.pcap", check=False).stdout.strip()
                 w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_w0.pcap", check=False).stdout.strip()
-                s12_dbg = ns_exec("ns_router", "wg show wg0; ip route get 198.51.100.10 mark 0x00200000", check=False).stdout.strip()
-                print("S12_DBG:", s12_dbg, "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
+                s12_dbg = ns_exec("ns_router", "wg show wg0; ip neigh show dev wan0", check=False).stdout.strip()
+                print("S12_DBG:", s12_dbg, "\nS12_NFTRACE:\n", tr_out[:2500], "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
             leaks_203 = [l for l in dump.splitlines() if "203.0.113.80" in l]
