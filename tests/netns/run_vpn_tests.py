@@ -399,7 +399,8 @@ def run_all(report_json_path):
             if not (r[0] and "OK:vps" in r[1]):
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_wg.pcap", check=False).stdout.strip()
                 w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_w0.pcap", check=False).stdout.strip()
-                dbg = f"NFTRACE:\n{tr_out[:2500]}\nWG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}"
+                so_mark_ok = ns_exec("ns_router", "python3 -c \"import socket; s=socket.socket(); s.settimeout(1.5); s.setsockopt(socket.SOL_SOCKET, 36, 0x100000); s.connect(('203.0.113.80', 80)); s.sendall(b'GET / HTTP/1.0\\r\\n\\r\\n'); print(repr(s.recv(256)))\"", check=False).stdout.strip()
+                dbg = f"NFTRACE:\n{tr_out[:2500]}\nSO_MARK_TEST:\n{so_mark_ok}\nWG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}"
                 print("S01_DBG:", dbg)
             ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
             return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
@@ -527,7 +528,7 @@ def run_all(report_json_path):
         # S12
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80 or port 51820")
-            run("echo 'module wireguard +p' > /sys/kernel/debug/dynamic_debug/control || true", check=False)
+            run("mount -t debugfs none /sys/kernel/debug 2>/dev/null || true; echo 'module wireguard +p' > /sys/kernel/debug/dynamic_debug/control || true", check=False)
             p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s12_wg.pcap")
             p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s12_w0.pcap")
             time.sleep(0.2)
@@ -539,7 +540,7 @@ def run_all(report_json_path):
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_wg.pcap", check=False).stdout.strip()
                 w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_w0.pcap", check=False).stdout.strip()
                 dmesg_out = run("dmesg | grep -i wireguard | tail -n 25", check=False).stdout.strip()
-                s12_dbg = ns_exec("ns_router", "wg show wg0; ip neigh show dev wan0", check=False).stdout.strip()
+                s12_dbg = ns_exec("ns_router", "wg show wg0; ip neigh show dev wan0; ping -c 1 -W 1 198.51.100.10; nft list chain inet wr1500_vpn_ks wan_router_guard", check=False).stdout.strip()
                 print("S12_DBG:", s12_dbg, "\nS12_DMESG:\n", dmesg_out, "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
             run("echo 'module wireguard -p' > /sys/kernel/debug/dynamic_debug/control || true", check=False)
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
