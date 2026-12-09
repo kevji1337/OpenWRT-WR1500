@@ -50,7 +50,6 @@ HP_EVENT=""
 if [ "$ACTION" = "hotplug" ] && [ $# -ge 3 ] && [ "${1#--}" = "$1" ]; then
 	HP_IFACE="$1"
 	HP_DEV="$2"
-	HP_EVENT="$3"
 	shift 3
 fi
 
@@ -272,6 +271,7 @@ fi
 if [ "$ACTION" = "hotplug" ]; then
 	# Ignore unrelated interfaces unless wan/wg
 	[ -n "$HP_IFACE" ] && [ "$HP_IFACE" != "$WAN_IF" ] && [ "$HP_IFACE" != "$WG_IF" ] && exit 0
+	[ -n "$HP_DEV" ] && [ "$HP_IFACE" = "$WAN_IF" ] && WAN_DEVS="$WAN_DEVS $HP_DEV"
 fi
 
 # Validate top-level globals

@@ -282,7 +282,7 @@ LAN_NET4="192.168.1.0/24"
                                   ["id", "enabled", "priority", "action", "type", "value", "proto", "dport", "src_ip", "src_mac", "comment"]))
         open(self.rules_tsv, "w").write("\n".join(lines) + "\n")
 
-        cmd = (f"{APPLY_SH} apply --env-file {self.env_sh} --rules-tsv {self.rules_tsv} "
+        cmd = (f"sh {APPLY_SH} apply --env-file {self.env_sh} --rules-tsv {self.rules_tsv} "
                f"--run-dir {self.run_dir} --dnsmasq-out {self.dns_conf} --no-dnsmasq-reload")
         if dry_run:
             cmd += " --dry-run"
@@ -367,7 +367,9 @@ def run_all(report_json_path):
 
     try:
         lab.setup()
-        assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
+        init_res = lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
+        if init_res.returncode != 0:
+            raise RuntimeError(f"Initial apply failed ({init_res.returncode}):\n{init_res.stdout}")
         time.sleep(0.4)
 
         # S01

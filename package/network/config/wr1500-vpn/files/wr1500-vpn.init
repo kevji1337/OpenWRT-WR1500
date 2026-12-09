@@ -2,8 +2,11 @@
 # Starts before dnsmasq (19) and network (20) so the fail-closed nftables
 # table is armed before WAN comes up on cold boot.
 
+# shellcheck disable=SC2034
 START=18
+# shellcheck disable=SC2034
 STOP=90
+# shellcheck disable=SC2034
 USE_PROCD=1
 
 APPLY="/usr/libexec/wr1500-vpn/apply.sh"
