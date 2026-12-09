@@ -30,6 +30,12 @@ for i in 0 1 2 3; do
 	fi
 done
 
+# Ensure incompatible remote HTTP/HTTPS upstream snapshot APK feeds are disabled
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+	sed -i 's|^https\?://|# disabled upstream snapshot feed (ABI-isolated): &|' \
+		/etc/apk/repositories.d/distfeeds.list 2>/dev/null || true
+fi
+
 uci -q commit firewall
 uci -q commit dropbear
 uci -q commit uhttpd
