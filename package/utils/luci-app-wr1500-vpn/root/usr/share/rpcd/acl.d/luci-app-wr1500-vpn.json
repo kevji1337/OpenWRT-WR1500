@@ -1,0 +1,17 @@
+{
+	"luci-app-wr1500-vpn": {
+		"description": "Grant access to WR1500 WireGuard policy routing, mode switching, and Kill Switch status",
+		"read": {
+			"ubus": {
+				"wr1500.vpn": [ "status", "validate", "export_config" ]
+			},
+			"uci": [ "wr1500_vpn" ]
+		},
+		"write": {
+			"ubus": {
+				"wr1500.vpn": [ "set_mode", "apply", "import_config" ]
+			},
+			"uci": [ "wr1500_vpn" ]
+		}
+	}
+}

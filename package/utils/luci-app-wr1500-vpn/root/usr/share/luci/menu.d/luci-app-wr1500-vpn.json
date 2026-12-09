@@ -1,0 +1,14 @@
+{
+	"admin/vpn/wr1500-vpn": {
+		"title": "WR1500 WireGuard & Split Tunneling",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "wr1500_vpn/vpn"
+		},
+		"depends": {
+			"acl": [ "luci-app-wr1500-vpn" ],
+			"uci": { "wr1500_vpn": true }
+		}
+	}
+}

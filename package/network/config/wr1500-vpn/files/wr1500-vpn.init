@@ -1,0 +1,27 @@
+#!/bin/sh /etc/rc.common
+# Starts before dnsmasq (19) and network (20) so the fail-closed nftables
+# table is armed before WAN comes up on cold boot.
+
+START=18
+STOP=90
+USE_PROCD=1
+
+APPLY="/usr/libexec/wr1500-vpn/apply.sh"
+
+start_service() {
+	"$APPLY" apply || logger -t wr1500-vpn "apply failed on boot; existing KS retained"
+}
+
+reload_service() {
+	"$APPLY" apply || logger -t wr1500-vpn "reload failed; existing KS retained"
+}
+
+stop_service() {
+	# Fail-closed invariant: stopping the init service does NOT flush an armed
+	# split/full Kill Switch. Only switching to mode='direct' via UCI/LuCI clears it.
+	logger -t wr1500-vpn "service stop requested; Kill Switch policy retained fail-closed"
+}
+
+service_triggers() {
+	procd_add_reload_trigger "wr1500_vpn"
+}

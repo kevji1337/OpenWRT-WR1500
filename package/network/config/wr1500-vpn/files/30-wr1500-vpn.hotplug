@@ -1,0 +1,12 @@
+#!/bin/sh
+# Refresh dynamic WAN devices, WG endpoint routes, and policy tables on iface events
+# without ever disarming the fail-closed Kill Switch during disconnects/reconnects.
+
+[ -x /usr/libexec/wr1500-vpn/apply.sh ] || exit 0
+
+case "$ACTION" in
+	ifup|ifdown|ifupdate)
+		/usr/libexec/wr1500-vpn/apply.sh hotplug "$INTERFACE" "$DEVICE" "$ACTION" >/dev/null 2>&1 || \
+			logger -t wr1500-vpn "hotplug update failed for $INTERFACE ($ACTION)"
+		;;
+esac

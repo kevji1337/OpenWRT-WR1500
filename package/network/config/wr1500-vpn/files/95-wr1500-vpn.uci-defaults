@@ -1,0 +1,15 @@
+#!/bin/sh
+# Ensure dnsmasq-full loads wr1500-vpn split-DNS config and offloading stays off.
+
+uci -q set firewall.@defaults[0].flow_offloading='0'
+uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+uci -q commit firewall
+
+if ! uci -q get dhcp.@dnsmasq[0].confdir | grep -q '/tmp/dnsmasq.d'; then
+	uci -q add_list dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
+	uci -q commit dhcp
+fi
+
+mkdir -p /tmp/dnsmasq.d /tmp/wr1500-vpn /var/run/wr1500-vpn
+
+exit 0
