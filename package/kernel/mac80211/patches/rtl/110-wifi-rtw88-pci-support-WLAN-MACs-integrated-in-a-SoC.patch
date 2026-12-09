@@ -409,7 +409,7 @@ index a304672..9129bf1 100644
  	dev_kfree_skb_any(prev);
  }
  
-@@ -690,11 +699,21 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
+@@ -690,14 +699,24 @@ static void rtw_pci_dma_check(struct rtw_dev *rtwdev,
  	struct rtw_pci_rx_buffer_desc *buf_desc;
  	u32 desc_sz = chip->rx_buf_desc_sz;
  	u16 total_pkt_size;
@@ -432,6 +432,9 @@ index a304672..9129bf1 100644
  	if (total_pkt_size != rtwpci->rx_tag)
 -		rtw_warn(rtwdev, "pci bus timeout, check dma status\n");
 +		dev_warn_ratelimited(rtwdev->dev, "pci bus timeout, check dma status\n");
+ 
+ 	rtwpci->rx_tag = (rtwpci->rx_tag + 1) % RX_TAG_MAX;
+ }
 @@ -819,7 +838,7 @@ static int rtw_pci_tx_write_data(struct rtw_dev *rtwdev,
  	size = skb->len;
  
