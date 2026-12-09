@@ -527,22 +527,21 @@ def run_all(report_json_path):
         # S12
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80 or port 51820")
-            ns_exec("ns_router", "nft add table inet dbg_trace && nft add chain inet dbg_trace out '{ type filter hook output priority -300; }' && nft add rule inet dbg_trace out udp dport 51820 meta nftrace set 1", check=False)
-            p_tr = ns_popen("ns_router", "exec nft monitor trace")
+            run("echo 'module wireguard +p' > /sys/kernel/debug/dynamic_debug/control || true", check=False)
             p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s12_wg.pcap")
             p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s12_w0.pcap")
             time.sleep(0.2)
             ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
             ok_v, err_v = lab.probe_http("203.0.113.80")
-            p_tr.terminate(); tr_out = p_tr.communicate(timeout=2)[0]
             p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
             p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
-            ns_exec("ns_router", "nft delete table inet dbg_trace", check=False)
             if not ok_v:
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_wg.pcap", check=False).stdout.strip()
                 w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_w0.pcap", check=False).stdout.strip()
+                dmesg_out = run("dmesg | grep -i wireguard | tail -n 25", check=False).stdout.strip()
                 s12_dbg = ns_exec("ns_router", "wg show wg0; ip neigh show dev wan0", check=False).stdout.strip()
-                print("S12_DBG:", s12_dbg, "\nS12_NFTRACE:\n", tr_out[:2500], "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
+                print("S12_DBG:", s12_dbg, "\nS12_DMESG:\n", dmesg_out, "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
+            run("echo 'module wireguard -p' > /sys/kernel/debug/dynamic_debug/control || true", check=False)
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
             leaks_203 = [l for l in dump.splitlines() if "203.0.113.80" in l]

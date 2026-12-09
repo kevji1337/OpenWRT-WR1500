@@ -585,40 +585,7 @@ build_rule_match() {
 		fi
 		printf '\t}\n'
 
-		# 3. Output route classification (router's own outbound traffic)
-		printf '\n\tchain output_route {\n\t\ttype route hook output priority mangle - 5; policy accept;\n'
-		printf '\t\toifname "lo" return\n'
-		printf '\t\tfib daddr type { local, broadcast, multicast } return\n'
-		printf '\t\tip daddr @lan_nets4 return\n'
-		printf '\t\tip6 daddr { fe80::/10, fc00::/7, ff00::/8 } return\n'
-
-		if [ "$MODE" != "direct" ]; then
-			printf '\t\tip daddr . udp dport @wg_endpoints_v4 meta mark set 0x00200000 return\n'
-			printf '\t\tmeta mark == 0x00200000 return\n'
-			printf '\t\tudp dport { 67, 68 } meta mark set 0x00200000 return\n'
-			if [ "$MODE" = "split" ] && [ -n "$DIRECT_DNS" ]; then
-				printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @direct_dns_v4 meta mark set 0x00200000 return\n'
-			fi
-			printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @vpn_dns_v4_up meta mark set 0x00100000 return\n'
-		fi
-
-		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
-			[ "$MODE" = "direct" ] && [ "$_act" != "block" ] && continue
-			[ "$MODE" = "full" ] && [ "$_act" = "direct" ] && continue
-			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "no_ether") || continue
-			case "$_act" in
-				block) printf '\t\t%s meta mark set 0x00300000 return\n' "$mexpr" ;;
-				vpn)   printf '\t\t%s meta mark set 0x00100000 return\n' "$mexpr" ;;
-				direct) printf '\t\t%s meta mark set 0x00200000 return\n' "$mexpr" ;;
-			esac
-		done < "$SORTED_TSV"
-
-		if [ "$MODE" != "direct" ]; then
-			printf '\t\tmeta mark set 0x00100000\n'
-		fi
-		printf '\t}\n'
-
-		# 4. Independent Forward Guard (runs BEFORE fw4 ct state established accept!)
+		# 3. Forward Guard (runs BEFORE fw4 ct state established accept!)
 		printf '\n\tchain forward_guard {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n'
 		printf '\t\toifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n' "$WG_IF"
 		printf '\t\tiifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n' "$WG_IF"
@@ -710,7 +677,74 @@ build_rule_match() {
 		printf '\t}\n'
 	fi
 
-	printf '}\n'
+	printf '}\n\n'
+
+	# Separate IPv4-family route table: type route hook output must live in table ip
+	# so ip_route_me_harder() reliably reroutes locally-originated traffic on fwmark change.
+	printf 'table ip wr1500_vpn_route4 {}\n'
+	printf 'flush table ip wr1500_vpn_route4\n\n'
+	if [ "$ENABLED" = "1" ]; then
+		printf 'table ip wr1500_vpn_route4 {\n'
+		printf '\tset lan_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n'
+		printf '\t\telements = { %s, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 }\n\t}\n' "${LAN_NET4:-192.168.1.0/24}"
+
+		printf '\tset wg_endpoints_v4 {\n\t\ttype ipv4_addr . inet_service\n'
+		[ -n "$ep_elems" ] && printf '\t\telements = { %s }\n' "$ep_elems"
+		printf '\t}\n'
+
+		printf '\tset direct_dns_v4 {\n\t\ttype ipv4_addr\n'
+		if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
+			printf '\t\telements = { %s }\n' "$DIRECT_DNS"
+		fi
+		printf '\t}\n'
+
+		printf '\tset vpn_dns_v4_up {\n\t\ttype ipv4_addr\n'
+		if [ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS"; then
+			printf '\t\telements = { %s }\n' "$VPN_DNS"
+		fi
+		printf '\t}\n'
+
+		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
+			case "$_type" in
+				domain|domain_suffix|tld)
+					printf '\tset dns_r_%s_v4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\ttimeout %s\n\t\tsize %s\n\t}\n' \
+						"$_idx" "$DNS_TIMEOUT" "$MAX_DNS_ENTRIES"
+					;;
+			esac
+		done < "$SORTED_TSV"
+
+		printf '\n\tchain output_route {\n\t\ttype route hook output priority mangle - 5; policy accept;\n'
+		printf '\t\toifname "lo" return\n'
+		printf '\t\tfib daddr type { local, broadcast, multicast } return\n'
+		printf '\t\tip daddr @lan_nets4 return\n'
+
+		if [ "$MODE" != "direct" ]; then
+			printf '\t\tip daddr . udp dport @wg_endpoints_v4 meta mark set 0x00200000 return\n'
+			printf '\t\tmeta mark == 0x00200000 return\n'
+			printf '\t\tudp dport { 67, 68 } meta mark set 0x00200000 return\n'
+			if [ "$MODE" = "split" ] && [ -n "$DIRECT_DNS" ]; then
+				printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @direct_dns_v4 meta mark set 0x00200000 return\n'
+			fi
+			printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @vpn_dns_v4_up meta mark set 0x00100000 return\n'
+		fi
+
+		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
+			[ "$MODE" = "direct" ] && [ "$_act" != "block" ] && continue
+			[ "$MODE" = "full" ] && [ "$_act" = "direct" ] && continue
+			[ "$_type" = "ipv6" ] && continue
+			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "no_ether") || continue
+			case "$_act" in
+				block)  printf '\t\t%s meta mark set 0x00300000 return\n' "$mexpr" ;;
+				vpn)    printf '\t\t%s meta mark set 0x00100000 return\n' "$mexpr" ;;
+				direct) printf '\t\t%s meta mark set 0x00200000 return\n' "$mexpr" ;;
+			esac
+		done < "$SORTED_TSV"
+
+		if [ "$MODE" != "direct" ]; then
+			printf '\t\tmeta mark set 0x00100000\n'
+		fi
+		printf '\t}\n}\n'
+	fi
 } > "$NFT_NEW"
 
 # Fix redundant generic udp dport 1-65535 line in wan_router_guard
@@ -740,15 +774,15 @@ grep -v 'udp dport { 1-65535 }' "$NFT_NEW" > "${NFT_NEW}.clean" && mv "${NFT_NEW
 						case "$_act" in
 							block)
 								printf 'local=/%s/\n' "$dom_clean"
-								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4\n' "$dom_clean" "$_idx"
+								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
 								;;
 							vpn)
 								[ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS" && printf 'server=/%s/%s\n' "$dom_clean" "$VPN_DNS"
-								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4\n' "$dom_clean" "$_idx"
+								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
 								;;
 							direct)
 								[ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS" && printf 'server=/%s/%s\n' "$dom_clean" "$DIRECT_DNS"
-								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4\n' "$dom_clean" "$_idx"
+								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
 								;;
 						esac
 						;;
