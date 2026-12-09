@@ -295,8 +295,13 @@ LAN_NET4="192.168.1.0/24"
         if self.dnsmasq_proc and self.dnsmasq_proc.poll() is None:
             self.dnsmasq_proc.terminate()
             self.dnsmasq_proc.wait(timeout=2)
+        ns_exec("ns_router", "pkill -x dnsmasq || true", check=False)
         base_conf = os.path.join(self.tmpdir, "dnsmasq_base.conf")
         self.dnsmasq_log = os.path.join(self.tmpdir, "dnsmasq.log")
+        try:
+            os.remove(self.dnsmasq_log)
+        except FileNotFoundError:
+            pass
         open(base_conf, "w").write(f"""no-daemon
 user=root
 bind-interfaces
@@ -307,7 +312,7 @@ log-queries
 log-facility={self.dnsmasq_log}
 conf-file={self.dns_conf}
 """)
-        self.dnsmasq_proc = ns_popen("ns_router", f"dnsmasq -C {base_conf}")
+        self.dnsmasq_proc = ns_popen("ns_router", f"exec dnsmasq -k -C {base_conf}")
         self.procs.append(self.dnsmasq_proc)
         time.sleep(0.35)
 
@@ -382,13 +387,16 @@ def run_all(report_json_path):
             d = lab.probe_http("198.51.100.80")
             dbg = ""
             p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s01_wg.pcap")
+            p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s01_w0.pcap")
             time.sleep(0.2)
             r = lab.probe_http("203.0.113.80", ns="ns_router")
             p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
+            p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
             if not (r[0] and "OK:vps" in r[1]):
                 wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_wg.pcap", check=False).stdout.strip()
-                r_dbg = ns_exec("ns_router", "ip rule; ip route show table 100; sysctl net.ipv4.conf.all.rp_filter net.ipv4.conf.wan0.rp_filter net.ipv4.conf.wg0.rp_filter; nft list chain inet wr1500_vpn_ks output_route; nft list chain inet fw4 srcnat", check=False).stdout.strip()
-                dbg = f"WG_PCAP:\n{wg_dump}\nROUTER:\n{r_dbg}"
+                w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s01_w0.pcap", check=False).stdout.strip()
+                r_dbg = ns_exec("ns_router", "ip route get 203.0.113.80 from 192.0.2.2 mark 0x00100000; ip route get 203.0.113.80; ip route show table 100; lsmod | grep -E 'nft|nf_|wireguard' || true", check=False).stdout.strip()
+                dbg = f"WG_PCAP:\n{wg_dump}\nWAN0_PCAP:\n{w0_dump}\nROUTER:\n{r_dbg}"
                 print("S01_DBG:", dbg)
             ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
             return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", dbg or "Verified normal split traffic"
@@ -516,15 +524,20 @@ def run_all(report_json_path):
         # S12
         def s12():
             cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80 or port 51820")
+            p_wg = ns_popen("ns_router", f"exec tcpdump -U -nn -i wg0 -w {lab.tmpdir}/s12_wg.pcap")
+            p_w0 = ns_popen("ns_router", f"exec tcpdump -U -nn -i wan0 -w {lab.tmpdir}/s12_w0.pcap")
+            time.sleep(0.2)
             ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
             ok_v, err_v = lab.probe_http("203.0.113.80")
+            p_wg.send_signal(signal.SIGINT); p_wg.wait(timeout=2)
+            p_w0.send_signal(signal.SIGINT); p_w0.wait(timeout=2)
             if not ok_v:
-                s12_dbg = ns_exec("ns_router", "ip -br addr; ip route; ip route show table 200; wg show wg0", check=False).stdout.strip()
-                print("S12_DBG:", s12_dbg, "curl:", err_v)
+                wg_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_wg.pcap", check=False).stdout.strip()
+                w0_dump = run(f"tcpdump -nn -r {lab.tmpdir}/s12_w0.pcap", check=False).stdout.strip()
+                s12_dbg = ns_exec("ns_router", "wg show wg0; ip route get 198.51.100.10 mark 0x00200000", check=False).stdout.strip()
+                print("S12_DBG:", s12_dbg, "\nS12_WG:\n", wg_dump, "\nS12_W0:\n", w0_dump, "\ncurl:", err_v)
             ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
-            print("S12_PCAP:\n", dump)
-            # Filter capture for actual leaked plaintext 203.0.113.80 only
             leaks_203 = [l for l in dump.splitlines() if "203.0.113.80" in l]
             return (ok_v and len(leaks_203) == 0), f"vpn_after_ip_change={ok_v} leaks={len(leaks_203)}", dump or "0 leaks"
         rec("S12", "WAN IP change", "WG roams to new WAN IP; 0 leaks", s12)
