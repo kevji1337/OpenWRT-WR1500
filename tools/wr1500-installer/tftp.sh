@@ -8,15 +8,14 @@ if [ ! -f "$DIR/recovery.bin" ]; then
     exit 1
 fi
 
-EXTRA=""
 if [ -f "$DIR/sha256sums" ]; then
-    EXTRA="--sha256sums $DIR/sha256sums"
+    set -- --sha256sums "$DIR/sha256sums" "$@"
 fi
 
 for PY in python3 python; do
     if command -v "$PY" >/dev/null 2>&1 &&
        "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2>/dev/null; then
-        exec "$PY" "$DIR/recovery_install.py" "$DIR/recovery.bin" $EXTRA "$@"
+        exec "$PY" "$DIR/recovery_install.py" "$DIR/recovery.bin" "$@"
     fi
 done
 

@@ -96,7 +96,7 @@ void *memmove(void *dst, const void *src, size_t count)
 
 void *memcpy(void *dst, const void *src, size_t count)
 {
-	memmove(dst, src, count);
+	return memmove(dst, src, count);
 }
 
 void *memset(void *dst, int c, size_t count)
