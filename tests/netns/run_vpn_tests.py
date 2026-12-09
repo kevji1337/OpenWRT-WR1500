@@ -402,6 +402,7 @@ def run_all(report_json_path):
             ok_d, out_d = lab.probe_http("198.51.100.80")
             ns_exec("ns_vps", "ip link set wg0 up")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            print("POST_S02_VPN:", lab.probe_http("203.0.113.80"))
             return (not ok_v and not ok_rv and ok_d and cnt == 0), f"vpn_blocked={not ok_v} router_blocked={not ok_rv} direct={out_d} leaks={cnt}", dump or "0 leaks"
         rec("S02", "WireGuard server unreachable", "0 packets to 203.0.113.80 on WAN; DIRECT OK", s02)
 
@@ -414,6 +415,7 @@ def run_all(report_json_path):
             ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
             ns_exec("ns_wan", "nft delete table inet dropwg")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            print("POST_S03_VPN:", lab.probe_http("203.0.113.80"))
             return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
         rec("S03", "UDP packet loss on WG transport", "No plaintext fallback to WAN", s03)
 
@@ -425,6 +427,7 @@ def run_all(report_json_path):
             ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
             ns_exec("ns_router", f"wg set wg0 peer {lab.v_pub} persistent-keepalive 25 allowed-ips 0.0.0.0/0 endpoint 198.51.100.10:51820 && wg set wg0 peer {bad_pub} remove")
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            print("POST_S04_VPN:", lab.probe_http("203.0.113.80"))
             return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
         rec("S04", "Stale WireGuard handshake", "0 plaintext packets on WAN", s04)
 
@@ -438,6 +441,7 @@ def run_all(report_json_path):
             ns_exec("ns_router", "ip link set wg0 up")
             lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            print("POST_S05_VPN:", lab.probe_http("203.0.113.80"))
             return (not ok_v and ok_d and cnt == 0), f"vpn_blocked={not ok_v} direct={out_d} leaks={cnt}", dump or "0 leaks"
         rec("S05", "wg0 interface disabled", "Blocked fail-closed; DIRECT works", s05)
 
@@ -450,6 +454,7 @@ def run_all(report_json_path):
             ns_exec("ns_router", "ip link set wg0 up")
             lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
             cnt, dump = lab.stop_wan_capture(cap, pcap)
+            print("POST_S06_VPN:", lab.probe_http("203.0.113.80"))
             return (ks_ok and not ok_v and cnt == 0), f"ks_armed={ks_ok} leaks={cnt}", dump or "0 leaks"
         rec("S06", "Policy daemon stopped", "KS persists untouched; 0 WAN leaks", s06)
 
