@@ -46,7 +46,6 @@ fi
 # Hotplug args if passed positionally: hotplug <iface> <dev> <event>
 HP_IFACE=""
 HP_DEV=""
-HP_EVENT=""
 if [ "$ACTION" = "hotplug" ] && [ $# -ge 3 ] && [ "${1#--}" = "$1" ]; then
 	HP_IFACE="$1"
 	HP_DEV="$2"
