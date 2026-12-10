@@ -332,7 +332,10 @@ jobs:
           find bin -name '*.cdx.json' -exec cp {} ci-reports/ \;
           cp signing_strategy.txt ci-reports/
           [ -s "$OUT/packages/packages.adb" ]
-          [ -s ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json ]
+          BOM=$(find ci-reports -maxdepth 1 -name '*cudy_wr1500*.bom.cdx.json' | head -n 1)
+          [ -n "$BOM" ] && [ -s "$BOM" ]
+          cp "$BOM" ci-reports/sbom-original.cdx.json
+          echo "BOM=$BOM" >> ci-reports/signing_strategy.txt
 
           {
             echo "VARIANT=${{ matrix.variant }}"
@@ -357,12 +360,14 @@ jobs:
         if: matrix.variant == 'repro-pass-1'
         run: |
           set -euo pipefail
+          BOM=$(find ci-reports -maxdepth 1 -name '*cudy_wr1500*.bom.cdx.json' | head -n 1)
+          [ -n "$BOM" ] && [ -s "$BOM" ]
           curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sudo sh -s -- -b /usr/local/bin
           curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
-          grype "sbom:ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json" -o json > ci-reports/grype-sbom.json || true
-          trivy sbom ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json --format json --output ci-reports/trivy-sbom.json || true
-          grype "sbom:ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json" -o table > ci-reports/grype-sbom.txt || true
-          trivy sbom ci-reports/openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json --format table > ci-reports/trivy-sbom.txt || true
+          grype "sbom:${BOM}" -o json > ci-reports/grype-sbom.json || true
+          trivy sbom "${BOM}" --format json --output ci-reports/trivy-sbom.json || true
+          grype "sbom:${BOM}" -o table > ci-reports/grype-sbom.txt || true
+          trivy sbom "${BOM}" --format table > ci-reports/trivy-sbom.txt || true
 
       - name: Upload firmware build artifacts and logs
         if: always()
