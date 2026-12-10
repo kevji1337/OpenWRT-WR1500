@@ -2,9 +2,27 @@ name: WR1500 Audit CI & Firmware Build
 
 on:
   workflow_dispatch:
+    inputs:
+      run_repro_pass2:
+        description: "Run second independent clean build pass (repro-pass-2)"
+        type: boolean
+        required: false
+        default: false
+      build_imagebuilder:
+        description: "Also package standalone ImageBuilder archive for rapid package rebuilds"
+        type: boolean
+        required: false
+        default: true
+      clean_cache:
+        description: "Bypass warm tools/toolchain cache for a cold rebuild"
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - audit/firmware-hardening
+    tags:
+      - 'v*'
     paths-ignore:
       - '**.md'
       - '**.patch'
@@ -120,6 +138,8 @@ jobs:
           for s in $STRICT_SCRIPTS package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network; do
             sh -n "$s"
           done
+          bash -n scripts/build-local.sh
+          shellcheck -S warning scripts/build-local.sh
           shellcheck -s sh -e SC1091,SC3043 -S warning $STRICT_SCRIPTS 2>&1 | tee reports/shellcheck.txt
 
       - name: Run installer unit and TFTP emulator tests
@@ -206,9 +226,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: repro-pass-1
-          - variant: repro-pass-2
+        variant: ${{ ((github.event_name == 'workflow_dispatch' && inputs.run_repro_pass2) || startsWith(github.ref, 'refs/tags/')) && fromJSON('["repro-pass-1","repro-pass-2"]') || fromJSON('["repro-pass-1"]') }}
     steps:
       - name: Free disk space on runner
         run: |
@@ -221,6 +239,7 @@ jobs:
           fetch-depth: 0
 
       - name: Restore OpenWrt cache (dl, ccache, host tools & toolchain)
+        id: openwrt_cache
         uses: actions/cache@v4
         with:
           path: |
@@ -230,10 +249,11 @@ jobs:
             staging_dir/hostpkg
             staging_dir/toolchain-*
             staging_dir/stamp
-          key: openwrt-p3-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
+          key: openwrt-p3-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}${{ inputs.clean_cache && format('-clean-{0}', github.run_id) || '' }}
           restore-keys: |
-            openwrt-p3-${{ matrix.variant }}-
-            openwrt-hardened-
+            ${{ inputs.clean_cache && 'disabled-clean-cache-' || format('openwrt-p3-{0}-', matrix.variant) }}
+            ${{ inputs.clean_cache && 'disabled-clean-cache-' || 'openwrt-p3-repro-pass-1-' }}
+            ${{ inputs.clean_cache && 'disabled-clean-cache-' || 'openwrt-hardened-' }}
 
       - name: Install OpenWrt build dependencies
         run: |
@@ -265,6 +285,10 @@ jobs:
           ./scripts/feeds install -a
           cp configs/cudy_wr1500_hardened.config .config
           echo "CONFIG_CCACHE=y" >> .config
+          if [ "${{ github.event_name != 'workflow_dispatch' || inputs.build_imagebuilder != false }}" = "true" ]; then
+            echo "CONFIG_IB=y" >> .config
+            echo "CONFIG_IB_STANDALONE=y" >> .config
+          fi
           make defconfig
           mkdir -p ci-reports
           cp .config ci-reports/resolved.config
@@ -291,7 +315,31 @@ jobs:
           done
           grep -qx 'CONFIG_VERSION_REPO="file:///etc/apk/local-repo"' ci-reports/resolved.config
 
+      - name: Check cached tools & toolchain stamps
+        id: stamp_sync
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.openwrt_cache.outputs.cache-hit }}" = "true" ] && \
+             [ "${{ inputs.clean_cache }}" != "true" ] && \
+             ls staging_dir/host/stamp/.tools_compile_* >/dev/null 2>&1 && \
+             [ -f staging_dir/toolchain-mipsel_24kc_musl_gcc-14.4.0_musl/stamp/.toolchain_compile ] && \
+             [ -x staging_dir/toolchain-mipsel_24kc_musl_gcc-14.4.0_musl/bin/mipsel-openwrt-linux-musl-gcc ]; then
+            echo "VALID_STAMP_CACHE=1"
+            mkdir -p tmp
+            touch tmp/.build
+            for d in staging_dir/host/stamp staging_dir/hostpkg/stamp staging_dir/toolchain-*/stamp staging_dir/stamp; do
+              [ -d "$d" ] && find "$d" -maxdepth 1 -type f ! -name '.toolchain_compile' -exec touch {} +
+            done
+            touch staging_dir/host/.prepared staging_dir/toolchain-*/info.mk 2>/dev/null || true
+            touch staging_dir/toolchain-*/stamp/.toolchain_compile 2>/dev/null || true
+            echo "use_cached=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "VALID_STAMP_CACHE=0"
+            echo "use_cached=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build host tools (tools/install)
+        if: steps.stamp_sync.outputs.use_cached != 'true'
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
@@ -305,6 +353,7 @@ jobs:
           make package/kernel/mac80211/prepare V=s 2>&1 | tee ci-reports/mac80211-prepare.log
 
       - name: Build cross-toolchain (toolchain/install)
+        if: steps.stamp_sync.outputs.use_cached != 'true'
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
         run: |
@@ -377,6 +426,7 @@ jobs:
           path: |
             ci-reports/
             bin/targets/realtek/rtl8197f/*cudy_wr1500*
+            bin/targets/realtek/rtl8197f/*imagebuilder*
             bin/targets/realtek/rtl8197f/packages/packages.adb
             bin/targets/realtek/rtl8197f/packages/index.json
             logs/
