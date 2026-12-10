@@ -1,0 +1,86 @@
+Checking target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c ...
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:258:41: style: Parameter 'eth' can be declared as pointer to const [constParameterPointer]
+static u32 nic_r32(struct rtl8197f_eth *eth, unsigned int reg)
+                                        ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:263:42: style: Parameter 'eth' can be declared as pointer to const [constParameterPointer]
+static void nic_w32(struct rtl8197f_eth *eth, unsigned int reg, u32 val)
+                                         ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:273:41: style: Parameter 'eth' can be declared as pointer to const [constParameterPointer]
+static void sw_rmw(struct rtl8197f_eth *eth, unsigned int reg, u32 clr, u32 set)
+                                        ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:278:63: style: Parameter 'eth' can be declared as pointer to const [constParameterPointer]
+static unsigned int rtl8197f_eth_tx_free(struct rtl8197f_eth *eth)
+                                                              ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:532:19: style: Variable 'ip6h' can be declared as pointer to const [constVariablePointer]
+  struct ipv6hdr *ip6h = (struct ipv6hdr *)(skb->data + l3);
+                  ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:667:31: style: Variable 'buf' can be declared as pointer to const [constVariablePointer]
+  struct rtl8197f_eth_tx_buf *buf = &eth->tx_buf[ring_idx];
+                              ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:1219:23: style: Variable 'eth' can be declared as pointer to const [constVariablePointer]
+ struct rtl8197f_eth *eth = netdev_priv(ndev);
+                      ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:1228:37: style: Parameter 'ring' can be declared as pointer to const. However it seems that 'rtl8197f_eth_set_ringparam' is a callback function, if 'ring' is declared with const you might also need to cast function pointer(s). [constParameterCallback]
+          struct ethtool_ringparam *ring,
+                                    ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:1273:19: note: You might need to cast the function pointer here
+ .set_ringparam = rtl8197f_eth_set_ringparam,
+                  ^
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c:1228:37: note: Parameter 'ring' can be declared as pointer to const
+          struct ethtool_ringparam *ring,
+                                    ^
+1/7 files checked 33% done
+Checking target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c ...
+target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_nat.c:1614:2: error: There is an unknown macro here somewhere. Configuration is required. If hash_for_each_safe is a macro then please configure it. [unknownMacro]
+ hash_for_each_safe(nat->cookies, bkt, tmp, flow, node)
+ ^
+2/7 files checked 73% done
+Checking target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c ...
+target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c:55:56: style: Parameter 'spic' can be declared as pointer to const [constParameterPointer]
+static int realtek_spic_wait_idle(struct realtek_spic *spic)
+                                                       ^
+target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c:69:52: style: Parameter 'spic' can be declared as pointer to const [constParameterPointer]
+static void realtek_spic_push(struct realtek_spic *spic, const u8 *buf,
+                                                   ^
+target/linux/realtek/files-6.18/drivers/spi/spi-realtek-spic.c:83:52: style: Parameter 'spic' can be declared as pointer to const [constParameterPointer]
+static void realtek_spic_pull(struct realtek_spic *spic, u8 *buf,
+                                                   ^
+3/7 files checked 78% done
+Checking target/linux/realtek/files-6.18/drivers/watchdog/rtl819x_wdt.c ...
+target/linux/realtek/files-6.18/drivers/watchdog/rtl819x_wdt.c:47:4: error: There is an unknown macro here somewhere. Configuration is required. If __MODULE_STRING is a macro then please configure it. [unknownMacro]
+   __MODULE_STRING(WATCHDOG_NOWAYOUT) ")");
+   ^
+4/7 files checked 82% done
+Checking target/linux/realtek/files-6.18/drivers/pci/controller/pcie-realtek.c ...
+5/7 files checked 89% done
+Checking target/linux/realtek/image/rt-loader/src/memory.c ...
+target/linux/realtek/image/rt-loader/src/memory.c:118:3: portability: %d in format string (no. 1) requires 'int' but the argument type is 'size_t {aka unsigned long}'. [invalidPrintfArgType_sint]
+  printf("malloc(%d) failed. Only %dkB of %dkB heap left.\n",
+  ^
+target/linux/realtek/image/rt-loader/src/memory.c:140:17: style: Variable 'data' can be declared as pointer to const [constVariablePointer]
+ unsigned char *data = m;
+                ^
+target/linux/realtek/image/rt-loader/src/memory.c:117:13: portability: 'start' is of type 'void *'. When using void pointers in calculations, the behaviour is undefined. [arithOperationsOnVoidPointer]
+ if ((start + count) > _heap_addr_max) {
+            ^
+6/7 files checked 92% done
+Checking package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c ...
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:164:9: style: The scope of the variable 's' can be reduced. [variableScope]
+ int i, s;
+        ^
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:178:9: style: The scope of the variable 'b' can be reduced. [variableScope]
+ int i, b;
+        ^
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:193:31: style: The scope of the variable 't' can be reduced. [variableScope]
+ uint32_t l = x >> 32, r = x, t;
+                              ^
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:211:32: style: The scope of the variable 'c' can be reduced. [variableScope]
+ uint64_t subkeys[16], iv = 0, c;
+                               ^
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:303:8: style: Variable 'input_file' can be declared as pointer to const [constVariablePointer]
+ char *input_file = NULL, *key = NULL;
+       ^
+package/utils/cudy-bdinfo-read/src/cudy-bdinfo-read.c:303:28: style: Variable 'key' can be declared as pointer to const [constVariablePointer]
+ char *input_file = NULL, *key = NULL;
+                           ^
+7/7 files checked 100% done

@@ -1,92 +1,77 @@
-# Firmware Build Report — Cudy WR1500 V1.0 (`rtl8197f`)
+# Firmware Build Report — Cudy WR1500 V1.0 (`7420e785b8`)
 
 - **Repository:** `https://github.com/kevji1337/OpenWRT-WR1500`
 - **Branch:** `audit/firmware-hardening`
 - **Workflow:** [`.github/workflows/build-wr1500-audit.yml`](.github/workflows/build-wr1500-audit.yml)
-- **Hardened Build Commit:** `94ce869aa15fd7c0d6ceb1ba7de0d4478863e79f` (`r36693-94ce869aa1`)
-- **CI Run (Hardened + Static):** [`48257088832`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48257088832) — **SUCCESS**
-  - `Static Analysis, Patch Checks & Installer Tests`: **43s** (`08:02:01Z`–`08:02:44Z`)
-  - `Build Firmware (hardened)`: **48m 42s** (`08:02:53Z`–`08:51:35Z`)
-- **CI Run (Baseline Reference):** [`48170062406`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48170062406) (`Build Firmware (baseline)` on `72e80657cd92c0a98a6c2664ac4745ff433b054f` — **SUCCESS**, 1h 19m 35s)
+- **Phase 3 Build Commit:** `7420e785b8290438196fe30bc8172f0c87be8790` (`r36722-7420e785b8`)
+- **CI Run (All 4 Jobs GREEN):** [`48572943216`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48572943216) — **SUCCESS**
+  - `Static Analysis, Patch Checks & Installer Tests` (`ID 149245643472`): **55s**
+  - `Linux Netns WireGuard Kill Switch & Leak Suite` (`ID 149245643927`): **2m 16s** (`29/29 PASSED`)
+  - `Build Firmware (repro-pass-1)` (`ID 149247352334`): **55m 37s** (AWS host `ip-10-0-133-181`, `7.0.0-1018-aws`)
+  - `Build Firmware (repro-pass-2)` (`ID 149247352376`): **1h 1m 52s** (Azure host `runnervmdxvd2`, `7.0.0-1020-azure`)
+- **Upstream Baseline Reference:** [`48170062406`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48170062406) (`72e80657cd92c0a98a6c2664ac4745ff433b054f` — **SUCCESS**, `1h 19m 35s`)
 
 ---
 
 ## 1. Toolchain, Kernel, and Pinned Feeds
 
-Verified directly from CI `ci-reports/resolved.config`, `profiles.json`, `feeds.buildinfo`, and `openwrt-realtek-rtl8197f-cudy_wr1500.manifest`:
+Verified verbatim from [`audit/phase3-artifacts/build_env.txt`](audit/phase3-artifacts/build_env.txt), [`audit/phase3-artifacts/profiles.json`](audit/phase3-artifacts/profiles.json), [`audit/phase3-artifacts/feeds.buildinfo`](audit/phase3-artifacts/feeds.buildinfo), and [`resolved.config`](resolved.config):
 
-- **Target / Architecture:** `realtek/rtl8197f`, `mipsel_24kc`, `cudy_wr1500` (`["cudy,wr1500", "R76"]`)
-- **Linux Kernel:** `6.18.52-r1` (`vermagic`: **`900b89f5acdee095e51c94eedaf30f94`**; baseline `vermagic`: `a9149a3f17da1e29fe4d8776905a5a1e`)
+- **Target / Architecture:** `realtek/rtl8197f`, `mipsel_24kc`, profile `cudy_wr1500` (`["cudy,wr1500", "R76"]`)
+- **Linux Kernel:** `6.18.52-r1` (`vermagic`: **`a7ec18b5a4fa9cd5438b46fc14848c22`** — identical in Pass 1 & Pass 2)
 - **Backports `mac80211`:** `7.2-r5` (`rtw88` 8197G/8197GE + `rtw89` 8852CE/8832BR)
-- **Compiler & Toolchain:** `GCC 14.4.0` (`CONFIG_GCC_VERSION="14.4.0"`), `Binutils 2.46`, `musl libc 1.2.6-r5`
-- **Package Manager:** `apk-mbedtls 3.0.5-r4` (`CONFIG_SIGNED_PACKAGES=y`, `CONFIG_SIGNATURE_CHECK=y`, signed `packages.adb` = `12,870` B with CI ephemeral ECDSA keypair `private-key.pem` / `public-key.pem`)
-- **Pinned Feeds (`feeds.conf.default` / `feeds.buildinfo`):**
+- **Compiler & Toolchain:** `GCC 14.4.0` (`CONFIG_GCC_VERSION="14.4.0"`), `Binutils 2.46.1` (`CONFIG_BINUTILS_VERSION="2.46.1"`), `musl libc 1.2.6-r5`
+- **Optimization & ABI Flags:** `-Os -pipe -mno-branch-likely -mips32r2 -mtune=24kc`, `CONFIG_SOFT_FLOAT=y`, `CONFIG_CPU_TYPE="24kc"`
+- **Package Manager:** `apk-mbedtls 3.0.5-r4`, `CONFIG_USE_APK=y`, `CONFIG_SIGNATURE_CHECK=y`, `CONFIG_SIGNED_PACKAGES=y`
+- **Pinned Feeds:**
   - `packages`: `7f0f2d43acc004846be7208579dec79b4c109ee8`
   - `luci`: `0834d099439e4ba788b4c33c54616d8ee9df5c6e`
   - `routing`: `cc66db23430a923df3fe7941a097c5fd4040087b`
   - `telephony`: `2618106d5846a4a542fdf5809f0d3ed228ce439b`
-  - `video`: `094bf58da6682f895255a35a84349a79dab4bf95`
-  - `custom-feed` & `luci-theme-proton2025`: **Removed**
+  - `video`: `094bf58da6682f895255a835a84349a79dab4bf95`
 
 ---
 
-## 2. Hardening & Feature Verification in `resolved.config`
+## 2. Hardening & Feature Verification in `resolved.config` and Compiler Logs
 
-All key options checked post-`make defconfig` in `ci-reports/resolved.config`:
+Verified directly post-`make defconfig` in [`resolved.config`](resolved.config) (`278,225` B, SHA-256 `5433bd76e1e41e32c95e0532369b2162be0739b1e3a18b44b7a28ea0d286508b`) and compile logs:
 
-| Config Symbol | Baseline (`72e80657cd`) | Hardened (`94ce869aa1`) |
+| Option / Mitigation | Resolved Value | Verified Evidence |
 |---|---|---|
-| `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG` | disabled (`NONE=y`) | **`y`** (`KERNEL_STACKPROTECTOR_STRONG=y`) |
-| `CONFIG_KERNEL_KALLSYMS` | disabled | **`y`** |
-| `CONFIG_KERNEL_PREEMPT_VOLUNTARY` | disabled | **`y`** |
-| `CONFIG_KERNEL_SOFTLOCKUP_DETECTOR` / `PANIC` | disabled | **`y`** / **`y`** |
-| `CONFIG_KERNEL_DETECT_HUNG_TASK` | disabled | **`y`** |
-| `CONFIG_PKG_CC_STACKPROTECTOR_STRONG` | default (`NONE`) | **`y`** |
-| `CONFIG_PKG_FORTIFY_SOURCE_2` | default (`1`) | **`y`** |
-| `CONFIG_PKG_RELRO_FULL` | partial | **`y`** |
-| `CONFIG_SIGNED_PACKAGES` / `SIGNATURE_CHECK` | default | **`y`** / **`y`** |
-| `CONFIG_JSON_CYCLONEDX_SBOM` | disabled | **`y`** |
-| `CONFIG_PACKAGE_dnsmasq-full` (`nftset` + `conntrack`) | `dnsmasq` (no `nftset`) | **`y`** (`dnsmasq` disabled) |
-| `CONFIG_PACKAGE_luci-theme-openwrt-2020` / `bootstrap` | `bootstrap` (`proton2025` offline) | **`y`** / **`y`** |
-| `CONFIG_VERSIONOPT` / `IMAGEOPT` | disabled | **`n`** (see Caveat below) |
-
-**Caveat recorded honestly:** Because `CONFIG_IMAGEOPT=y` was not set alongside `CONFIG_VERSIONOPT=y`, `make defconfig` reset `VERSIONOPT`, so the firmware image uses OpenWrt's default URL (`downloads.openwrt.org/snapshots`, which neither exists for `realtek/rtl8197f` nor matches our signing key) instead of `""`. Crucially, `packages.tdrk.dev` is completely absent, and `index.json` + `packages.adb` (`86` packages) share the hardened `vermagic` `900b89f5acdee095e51c94eedaf30f94`.
+| `CONFIG_KERNEL_STACKPROTECTOR_STRONG` | `y` | `resolved.config` |
+| `CONFIG_KERNEL_KALLSYMS` | `y` | `resolved.config` (enabled for hardware bench diagnostics) |
+| `CONFIG_KERNEL_PREEMPT_VOLUNTARY` | `y` | `resolved.config` |
+| `CONFIG_PKG_CC_STACKPROTECTOR_STRONG` | `y` | `dnsmasq`/`dropbear` logs show `-fstack-protector-strong` |
+| `CONFIG_PKG_FORTIFY_SOURCE_2` | `y` | Compile logs show `-D_FORTIFY_SOURCE=2` |
+| `CONFIG_PKG_RELRO_FULL` | `y` | Linker flags `-Wl,-z,now -Wl,-z,relro` / `-znow -zrelro` |
+| `CONFIG_PKG_ASLR_PIE_REGULAR` | `y` | `-specs=.../hardened-ld-pie.specs` on network daemons |
+| `CONFIG_IMAGEOPT` + `CONFIG_VERSIONOPT` | `y` + `y` | Fixed Phase 2 reset; `version.buildinfo = r36722-7420e785b8` |
+| `CONFIG_USE_APK` + `CONFIG_SIGNATURE_CHECK` | `y` + `y` | Signed `packages.adb` (`12,013` B in Pass 1) |
+| `CONFIG_PACKAGE_dnsmasq-full` | `y` | `logs_dnsmasq_full_compile.txt`: `-DHAVE_NFTSET -DHAVE_CONNTRACK -DHAVE_DNSSEC` |
+| `CONFIG_PACKAGE_smartdns` / `pbr` | not built | Replaced by `wr1500-vpn 1.0.0-r1` + `luci-app-wr1500-vpn` (`189` manifest pkgs) |
 
 ---
 
 ## 3. Compiled Artifacts, Sizes, Flash Headroom & SHA-256 Checksums
 
-Target `firmware` MTD partition limit (`profiles.json` `file_size_limits.image`): **`16,384,000` bytes** (`16,000 KiB` / `15.625 MiB`).
+MTD `firmware` partition limit (`profiles.json` `file_size_limits.image`, `dts` `0x40000`–`0xfe0000`): **`16,384,000` bytes** (`15.625 MiB`).
 
-| Artifact | Baseline Size (`72e80657cd`) | Hardened Size (`94ce869aa1`) | Remaining Flash Space (vs 16,384,000 B) | Hardened SHA-256 |
-|---|---|---|---|---|
-| `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin` | 9,633,851 B | **10,944,571 B** (10.44 MiB) | **5,439,429 B** (~5.19 MiB; payload `10,747,963` B) | `de22f547bc51429c8070addc3c9a87c62623ca1e8922aa17aedb3752898344d0` |
-| `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-sysupgrade.bin` | 9,437,459 B | **10,748,177 B** (10.25 MiB) | **5,635,823 B** (~5.37 MiB) | `9a519377c1283c446b9bc766362ae8369bbdabb60139dc69595e3d9fdfab89c3` |
-| `openwrt-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin` | 8,924,092 B | **10,281,031 B** (9.80 MiB) | N/A (RAM boot) | `545ddadbece7116fccbcfe09ed3c00726c10768fc3ce41f86e8b1fdf40ecf85a` |
-| `openwrt-realtek-rtl8197f-cudy_wr1500.bom.cdx.json` (`SBOM.cdx.json`) | N/A | **27,881 B** (`203` components) | — | `b8f60ec67f2b99bfd32a345a6a4f9216e79e9a99be68e4e6ada16f2dd156201b` |
-| `openwrt-realtek-rtl8197f-cudy_wr1500.manifest` | 5,544 B (`178` pkgs) | **6,338 B** (**`203`** pkgs) | — | `3230ae7e612691635bfca64fb43f06607fd4605c288a5dcfe2d8e37a7dbd33cc` |
+| Artifact (`repro-pass-1`, CI `48572943216`) | Size | Remaining `firmware` / Overlay Headroom | SHA-256 (`sha256sums`) |
+|---|---|---|---|
+| `openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin` | **9,371,707 B** (8.94 MiB) | **7,208,901 B** (~6.87 MiB; payload `9,175,099` B written at `0x40000`) | `69760db68c25c12809cf882ebfaf90f70749223e5b0e4126a9fbb1073e2a6c6c` |
+| `openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-squashfs-sysupgrade.bin` | **9,175,329 B** (8.75 MiB) | **7,208,671 B** (~6.87 MiB) | `cfe85d8f304ed6fc4a65361f0071bae953aede99b3aeb7e0120af72089fb31fe` |
+| `openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin` | **8,826,456 B** (8.42 MiB) | N/A (RAM boot) | `ef0468b739b1ee35c40affe82f375fb535951fac01b3f6b807fb33dc7725828b` |
+| `openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500.bom.cdx.json` (`SBOM.cdx.json`) | **25,937 B** | Verbatim in repo root | `d6827bdb58d501d6c001062e39250291cd76704fabcf2469b6918fe63fdc4a98` |
+| `openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500.manifest` | **5,977 B** (`189` pkgs) | Verbatim in repo root | `6878936f70f5964b7093ee10a9cebc5ca16009bca3f9e8eac39069123f61e862` |
 
-- **Recovery Header Verification (`recovery_install.py`):** Verified `OEM_BOOT` magic at `0x1FC00`, `10,747,963` B `sysupgrade`-compatible payload starting at `0x30000`, `196,608` B recovery prefix + payload checksum matching `sha256sums`.
-
----
-
-## 4. Compiler Warnings & Build Logs
-
-Inspected all **123** build logs (`logs/**/*.txt`) from run `48257088832`:
-- `logs/target/linux/compile.txt` (kernel + `rtl8197f_eth`, `rtl8197f_nat`, `spi-realtek-spic`, `rtl819x_wdt`, `pcie-realtek`, `rtl8367b`): **0 compiler warnings**.
-- `logs/package/kernel/mac80211/regular/compile.txt` (`mac80211`, `rtw88`, `rtw89`): **0 compiler warnings**.
-- `logs/package/utils/cudy-bdinfo-read/compile.txt`, `luci-app-cpuclk/compile.txt`, `package/libs/libubox/compile.txt`: **0 C compiler warnings** (only standard OpenWrt `ninja: warning: Ignoring jobserver` / `make[5]: warning: jobserver unavailable` messages).
-- Remaining upstream userspace logs (`busybox`, `iproute2`, `util-linux`, `linux-atm`) contain only upstream compiler/header redefinition warnings (non-custom code).
+Compared to Phase 2 (`10,944,571` B recovery / `203` packages), removing unused heavy components (`smartdns`, upstream `pbr`, `curl`/`openssl` chain) reduced the flash image by **~1.50 MiB** and expanded writable JFFS2 overlay headroom to **~6.87 MiB** (well over 40% free space inside the `16,384,000` B `firmware` partition).
 
 ---
 
-## 5. Reproducing the Build
+## 4. Compiler Warnings & Patch Verification (`48572943216`)
 
-```bash
-./scripts/feeds update -a && ./scripts/feeds install -a
-cp configs/cudy_wr1500_hardened.config .config
-make defconfig
-make -j$(nproc) BUILD_LOG=1
-```
-
-- **Reproducibility status:** Single-pass deterministic OpenWrt build verified in GitHub Actions with pinned feed SHAs and `SOURCE_DATE_EPOCH` tracking (`1796803310` for commit `94ce869aa1`). Exact bit-for-bit two-pass rebuild comparison was not run to conserve CI minutes, and an ephemeral CI APK keypair is generated unless persistent keys are supplied.
+- `audit/phase3-artifacts/linux-prepare.log` & `mac80211-prepare.log`: all patches applied cleanly without fuzz failure.
+- `audit/phase3-artifacts/logs_target_linux_compile.txt`: **0 warnings, 0 errors**.
+- `logs/package/network/config/wr1500-vpn/compile.txt` & `logs/package/utils/luci-app-wr1500-vpn/compile.txt`: **0 warnings, 0 errors**.
+- `audit/phase3-artifacts/logs_target_linux_install.txt`: only standard upstream Linux 6.18 `modpost: missing MODULE_DESCRIPTION()` notices on loadable modules.
+- `audit/phase3-artifacts/compiler_warnings.txt` (`1000`-line captured slice): only upstream userspace diagnostics (`dropbear` unused/pedantic notices, `linux-atm`/`iptables` musl vs UAPI macro redefinition warnings `_IOC`/`_IO`/`NGROUPS_MAX`).

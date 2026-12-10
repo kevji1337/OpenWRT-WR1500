@@ -1,0 +1,268 @@
+{
+  "total": 29,
+  "passed": 29,
+  "failed": 0,
+  "results": [
+    {
+      "id": "S01",
+      "name": "Normal WireGuard operation",
+      "expected": "VPN via vps, DIRECT via wan, router output via vps/wan",
+      "actual": "client_vpn=OK:vps:203.0.113.80 client_dir=OK:wan:198.51.100.80 router_vpn=OK:vps:203.0.113.80",
+      "status": "PASS",
+      "proof": "Verified normal split traffic",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S02",
+      "name": "WireGuard server unreachable",
+      "expected": "0 packets to 203.0.113.80 on WAN; DIRECT OK",
+      "actual": "vpn_blocked=True router_blocked=True direct=OK:wan:198.51.100.80 leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S03",
+      "name": "UDP packet loss on WG transport",
+      "expected": "No plaintext fallback to WAN",
+      "actual": "vpn_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S04",
+      "name": "Stale WireGuard handshake",
+      "expected": "0 plaintext packets on WAN",
+      "actual": "vpn_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S05",
+      "name": "wg0 interface disabled",
+      "expected": "Blocked fail-closed; DIRECT works",
+      "actual": "vpn_blocked=True direct=OK:wan:198.51.100.80 leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S06",
+      "name": "Policy daemon stopped",
+      "expected": "KS persists untouched; 0 WAN leaks",
+      "actual": "ks_armed=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S07",
+      "name": "Policy engine restarted",
+      "expected": "0 packet leaks across atomic reloads",
+      "actual": "reloaded=True (OK:vps:203.0.113.80) leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S08",
+      "name": "Firewall stopped (fw4 deleted)",
+      "expected": "Independent table inet wr1500_vpn_ks prevents leak",
+      "actual": "ks_independent=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S09",
+      "name": "Firewall restarted",
+      "expected": "filter -10 enforces KS ahead of fw4",
+      "actual": "vpn_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S10",
+      "name": "WAN interface changed dynamically",
+      "expected": "Adapts @wan_devs with 0 leaks",
+      "actual": "direct=True vpn=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S11",
+      "name": "PPPoE / WAN reconnect simulation",
+      "expected": "0 leaks across link flap",
+      "actual": "vpn_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S12",
+      "name": "WAN IP change",
+      "expected": "WG roams to new WAN IP; 0 leaks",
+      "actual": "vpn_after_ip_change=True (OK:vps:203.0.113.80) leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S13",
+      "name": "Cold boot (KS armed before WAN up)",
+      "expected": "0 boot-race packets",
+      "actual": "cold_boot_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S14",
+      "name": "DNS restart & IDN Punycode (.\u0431\u0435\u043b)",
+      "expected": "Split-DNS + nftset survive restart cleanly",
+      "actual": "by=198.51.100.80 bel=198.51.100.81 post_restart=198.51.100.80",
+      "status": "PASS",
+      "proof": "Verified Punycode IDN & dnsmasq restart",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S15",
+      "name": "DNS cache / nftset timeout expiration",
+      "expected": "Expired IP fails closed cleanly",
+      "actual": "before_exp=True after_exp_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S16",
+      "name": "Shared CDN IP conservative override",
+      "expected": "VPN rule overrides DIRECT cleanly",
+      "actual": "routed=OK:vps:198.51.100.50 leaks=0",
+      "status": "PASS",
+      "proof": "0 WAN leaks for shared CDN IP",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S17",
+      "name": "Established TCP mid-stream wg0 drop",
+      "expected": "Existing conntrack TCP cannot leak via WAN",
+      "actual": "tcp_killed=True leaks=0",
+      "status": "PASS",
+      "proof": "0 WAN leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S18",
+      "name": "UDP traffic policy & leak isolation",
+      "expected": "DIRECT UDP passes; VPN UDP blocked when down",
+      "actual": "direct_udp_ok=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S19",
+      "name": "QUIC (UDP/443) traffic handling",
+      "expected": "QUIC goes via wg0; blocked when wg0 down",
+      "actual": "quic_vpn=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S20",
+      "name": "IPv6 WAN leak prevention",
+      "expected": "0 IPv6 packets egress WAN",
+      "actual": "ipv6_blocked=True leaks=0",
+      "status": "PASS",
+      "proof": "0 IPv6 WAN packets",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S21",
+      "name": "DNS :53 intercept, DoT :853 & DoH block",
+      "expected": "All :53 intercepted; :853 & DoH dropped",
+      "actual": "intercepted=198.51.100.80 dot_blk=True doh_blk=True leaks=0",
+      "status": "PASS",
+      "proof": "0 bypass packets",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S22",
+      "name": "Invalid user configuration rejection",
+      "expected": "Unsafe RFC1918/26.0.0.0/8/0.0.0.0/0/bad domain rejected",
+      "actual": "Rejected all 5 invalid rules",
+      "status": "PASS",
+      "proof": "Rule 'b5': invalid priority '99999'",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S23",
+      "name": "KS integrity after rule validation failure",
+      "expected": "Previous good KS stays active",
+      "actual": "ks_preserved=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S24",
+      "name": "DIRECT traffic works with WG UP and DOWN",
+      "expected": "198.51.100.80 reachable on WAN",
+      "actual": "OK:wan:198.51.100.80",
+      "status": "PASS",
+      "proof": "Verified HTTP 200 OK:wan",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "S25",
+      "name": "LAN & LuCI access preserved",
+      "expected": "192.168.1.1:8080 reachable from LAN",
+      "actual": "OK:router_luci:192.168.1.1:8080",
+      "status": "PASS",
+      "proof": "Verified HTTP 200 OK:router_luci",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "M01",
+      "name": "Mode transition Split -> Full VPN",
+      "expected": "No DIRECT exceptions on WAN; LAN works",
+      "actual": "full_blocks_direct=True lan=True leaks=0",
+      "status": "PASS",
+      "proof": "0 WAN leaks in Full VPN mode",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "M02",
+      "name": "Mode transition Full -> Direct (VPN Off)",
+      "expected": "WAN works; BLOCK rules stay enforced; LAN works",
+      "actual": "wan=OK:wan:198.51.100.80 block_enforced=True lan=True blk_leaks=0",
+      "status": "PASS",
+      "proof": "0 BLOCK leaks in Direct mode",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "M03",
+      "name": "Mode transition Direct -> Split re-arm",
+      "expected": "Kill Switch immediately blocks WAN again",
+      "actual": "split_rearmed=True direct=OK:wan:198.51.100.80 leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks after re-arming Split mode",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    },
+    {
+      "id": "M04",
+      "name": "Selector rule (src_mac + proto tcp + dport 80) priority override",
+      "expected": "Device rule forces host to VPN even over DIRECT IP rule",
+      "actual": "mac_vpn_override_blocked_wan=True leaks=0",
+      "status": "PASS",
+      "proof": "0 leaks for MAC+port override",
+      "command": "sudo python3 tests/netns/run_vpn_tests.py"
+    }
+  ]
+}

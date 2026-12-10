@@ -1,59 +1,59 @@
-# Security Hardening & Network Profile Architecture
+# Security Hardening & Threat Boundary Verification — Phase 3
 
-## 1. Compiler, Kernel & Userspace Mitigations (`configs/cudy_wr1500_hardened.config`)
+## 1. Compiler, Kernel & Binary Hardening (`resolved.config` + Build Logs)
 
-All controls below were verified in `ci-reports/resolved.config` of green CI build `48257088832` (`94ce869aa1`):
+Verified both in `configs/cudy_wr1500_hardened.config` -> `ci-reports/resolved.config` AND directly in compiler/linker command invocations in `logs/package/network/services/dnsmasq/full/compile.txt` and `dropbear/compile.txt`:
 
-- **Kernel stack smashing protection:** `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` (`CONFIG_KERNEL_STACKPROTECTOR_STRONG=y`).
-- **Diagnostic symbol resolution:** `CONFIG_KERNEL_KALLSYMS=y` (populates `ramoops` crash backtraces on `0x7000000`).
-- **Kernel lockup / stall resilience:** `CONFIG_KERNEL_PREEMPT_VOLUNTARY=y`, `CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y`, `CONFIG_KERNEL_BOOTPARAM_SOFTLOCKUP_PANIC=y`, `CONFIG_KERNEL_DETECT_HUNG_TASK=y` (pairs with `rtl819x_wdt` to reboot instead of wedging silently).
-- **Userspace binary hardening:** `CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y`, `CONFIG_PKG_FORTIFY_SOURCE_2=y`, `CONFIG_PKG_RELRO_FULL=y`.
-- **Signed package verification:** `CONFIG_SIGNED_PACKAGES=y`, `CONFIG_SIGNATURE_CHECK=y`; `custom-feed`, `luci-theme-proton2025`, and third-party `packages.tdrk.dev` binary references are removed.
-- **`libubox` `jshn -r` hardening (`835f17d5cb`):** Restricted key pass-through to `[A-Za-z0-9_.:-]`, replacing any other characters with `_`.
-- **`rt-loader` & `spic` hardening:** Fixed `memcpy()` non-void missing `return` (`e8d7a3c121`), MIPS cache barrier `sync; ehb`, zero-count guard, and `SPIC_MAX_TX_NOADDR_DATA` bounds (`3` B).
-
----
-
-## 2. First-Boot Defaults (`board.d/04_defaults`, `uci-defaults/99-wr1500-hardening`)
-
-Designed so initial provisioning occurs over trusted **wired LAN Ethernet (`192.168.1.1`)** without exposing an unpassworded root session over Wi-Fi or WAN:
-
-1. **Wi-Fi starts disabled:** Removed `ucidef_set_wireless` auto-enable blocks from `target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults` (retaining `ucidef_set_country`). Standard `mac80211.uc` leaves radios `disabled='1'` until the operator configures credentials and enables wireless.
-2. **No baked static root password:** Preserves OpenWrt's standard passwordless-until-first-set local Ethernet provisioning without embedding a shared secret across firmware images; local password reset remains accessible via failsafe Ethernet.
-3. **Administrative interface isolation (`99-wr1500-hardening`):**
-   - `firewall.@zone[wan]`: `input='REJECT'`, `output='ACCEPT'`, `forward='REJECT'`; `synflood_protect='1'`.
-   - `dropbear.@dropbear[0].Interface='lan'` (defense-in-depth binding SSH daemon strictly to LAN).
-   - `uhttpd.main.redirect_https='1'` (`luci-ssl` + `px5g-mbedtls`).
-4. **Firewall/PBR offloading guard:** Forces `flow_offloading='0'` and `flow_offloading_hw='0'` by default to prevent `WR-03` (`rtl8197f_nat.c`) hardware NAPT / ARP-route bypass of `nftables`.
-5. **Conservative CPU clock:** Sets `cpuclk.main.clock='1000'` (no overclock by default).
-6. **Zero telemetry:** Removed `luci-theme-proton2025` (no external GitHub release checks); no phone-home daemons added.
+| Control | Config Symbol | Observed Compiler/Linker Evidence |
+|---|---|---|
+| Kernel Stack Protector Strong | `CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y` | Enforced in kernel `resolved.config` |
+| Userspace Stack Protector Strong | `CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y` | `-fstack-protector-strong` |
+| Fortify Source Level 2 | `CONFIG_PKG_FORTIFY_SOURCE_2=y` | `-D_FORTIFY_SOURCE=2 -I.../include/fortify` |
+| Full RELRO (Immediate Binding) | `CONFIG_PKG_RELRO_FULL=y` | `-Wl,-z,now -Wl,-z,relro` / `-znow -zrelro` |
+| Position-Independent Executables (ASLR) | `CONFIG_PKG_ASLR_PIE_REGULAR=y` | `-DPIC -fpic` + `-specs=.../include/hardened-ld-pie.specs` |
+| Format String Hardening | OpenWrt default + hardened flags | `-Wformat -Werror=format-security` |
+| Kernel Diagnostics (`ramoops`) | `CONFIG_KERNEL_KALLSYMS=y`, `CONFIG_KERNEL_PREEMPT_VOLUNTARY=y`, `CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y`, `CONFIG_KERNEL_BOOTPARAM_SOFTLOCKUP_PANIC=y`, `CONFIG_KERNEL_DETECT_HUNG_TASK=y` | Crash traces preserved across watchdog reboot in `ramoops@7000000` (`0x28000` B) |
+| Signed APK Packages & CycloneDX BOM | `CONFIG_SIGNED_PACKAGES=y`, `CONFIG_SIGNATURE_CHECK=y`, `CONFIG_JSON_CYCLONEDX_SBOM=y` | `packages.adb` + signed APK index + native `.bom.cdx.json` |
 
 ---
 
-## 3. Hardened TFTP Recovery Kit (`tools/wr1500-installer/`)
+## 2. Supply Chain & APK Feed Isolation
 
-Addresses `WR-16` with verified cross-platform tooling (`recovery_install.py`, `tftp.sh`, `tftp.bat`, `test_recovery_install.py`):
-
-- Enforces **SHA-256 checksum** matching against `sha256sums` before reading network interfaces.
-- Enforces **Cudy WR1500 header & partition checks:** `OEM_BOOT` magic at `0x1FC00`, Realtek `cs6c` / `uImage` header at payload (`0x30000`), SquashFS `hsqs` rootfs signature, `fwtool` metadata containing `cudy,wr1500` / `R76` (unless `--stock-recovery`, which still requires `OEM_BOOT`), and strict `<= 16,384,000` B payload check after `0x30000`.
-- Checks initial TFTP ACK source IP matches target `192.168.1.6`, validates local `/24` route, and drains duplicate ACKs cleanly (RFC 1123 Sorcerer's Apprentice fix).
-- **Important bootloader caveat:** Completion of TFTP block transfer only means the bootloader received the image into RAM; flashing to SPI-NOR proceeds asynchronously inside U-Boot (`>= 2–3` minutes) — power must NOT be disconnected until reboot completes.
+- **Fixed `CONFIG_IMAGEOPT` + `CONFIG_VERSIONOPT`:** Resolved the Phase 2 regression where missing `CONFIG_IMAGEOPT=y` dropped `VERSIONOPT`. Verified `CONFIG_VERSION_REPO="file:///etc/apk/local-repo"` in `resolved.config`.
+- **Zero Untrusted Custom Repos:** Removed `packages.tdrk.dev`, `custom-feed`, and `luci-theme-proton2025` (no external GitHub API polling or unverified third-party binaries).
+- **Pinned OpenWrt Feeds (`feeds.conf.default`):** All 5 upstream feeds (`packages`, `luci`, `routing`, `telephony`, `video`) pinned to exact immutable commit SHAs.
+- **First-Boot Remote Feed Neutralization:** [`99-wr1500-hardening`](target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening) comments out `http(s)://` URLs in `/etc/apk/repositories.d/distfeeds.list` so incompatible upstream snapshot packages (different `vermagic`/ABI/signing key) cannot be pulled accidentally.
+- **Signing Key Strategy:** CI workflow supports persistent keys via repository secrets (`WR1500_APK_SIGNING_KEY_PEM` / `WR1500_APK_VERIFY_KEY_PEM`) with automatic fallback to `ephemeral_per_build` when secrets are unconfigured. Private keys are never committed or published.
 
 ---
 
-## 4. Isolated Fail-Closed PPPoE + WireGuard + PBR Profile (`profiles/wr1500-vpn-pbr/`)
+## 3. First-Boot Access Control & Network Trust Boundaries
 
-Sanitized optional deployment profile separated from base image (zero secrets, IPs, or credentials committed):
+| Boundary | Policy Implemented (`04_defaults`, `99-wr1500-hardening`, `95-wr1500-vpn.uci-defaults`) |
+|---|---|
+| **WAN -> Router** | `firewall.@zone[wan]` `input=REJECT`, `forward=REJECT`, `synflood_protect=1`. Neither SSH (`dropbear`), LuCI (`uhttpd`), nor RPC is exposed on WAN. |
+| **SSH (`dropbear`)** | Explicitly bound to `lan` only (`dropbear.@dropbear[0].Interface='lan'`). |
+| **LuCI / `uhttpd`** | Standard upstream OpenWrt LuCI (`luci-ssl` HTTPS redirect `redirect_https=1`) with official `luci-theme-openwrt-2020` / `bootstrap`. |
+| **Wi-Fi Radios** | Disabled by default on first boot (`ucidef_set_wireless` auto-enable removed in `04_defaults`); no unauthenticated/open AP exposes passwordless setup. |
+| **Root Password** | **No static baked root password** embedded across images. Initial provisioning requires physical Ethernet connection to LAN (`192.168.1.1`) or OpenWrt failsafe reset. |
+| **CPU Overclock** | Stock `1000 MHz` enforced on boot (`cpuclk.main.clock='1000'`); experimental `1200 MHz` disabled. |
+| **Hardware Offloading** | `flow_offloading=0`, `flow_offloading_hw=0` enforced in both `99-wr1500-hardening` and `95-wr1500-vpn.uci-defaults` to eliminate `WR-03` NAPT firewall/PBR bypass. |
 
-- **WAN (PPPoE):** `peerdns='0'`, `ipv6='0'` (`pppoe-wan`).
-- **WireGuard (`wg0`):** `route_allowed_ips='0'`, `persistent_keepalive='25'`, static IPv4 endpoint recommended for fast PPPoE reconnect recovery.
-- **Domain & IP Split Tunneling:** Built firmware includes **`dnsmasq-full 2.93-r3` with `-DHAVE_NFTSET` and `conntrack`**. `pbr` (`strict_enforcement='1'`) populates `nftset` for whitelisted `.by` / `.ru` domains/subdomains and IPv4 subnets via WAN, routing all other traffic through `wg0` (`vpn_zone`).
-- **Independent `nftables` Kill Switch (`90-wr1500-vpn-killswitch.nft`):** Hooks `forward` & `output` at **`priority filter - 5`** (evaluated **before** fw4's `ct state established,related accept`):
-  - Drops all IPv6 forwarding/output to WAN (`meta nfproto ipv6 oifname @wan_devs`) unless explicitly inside `wg0` (`CVE-2026-139281` IPv6 reassembly bypass + Happy Eyeballs leak mitigation).
-  - Blocks non-exempt LAN->WAN forwarding (`oifname @wan_devs`) unconditionally, allowing direct WAN egress **only** for `wg0_endpoint` UDP + `@by_ru_bypass4` / `@pbr_wan_4` sets.
-  - Blocks router UDP `53` / TCP `53,853` leaks over raw WAN; forces LAN port `53` DNS onto router (`DNAT` / `redirect`).
-  - Verified syntax cleanly in CI `48257088832` (`sudo nft -c -f`).
-- **Disclosed Limitations (Static / Architectural):**
-  - **Shared CDN / Reverse-Proxy IPs:** If an allowed `.by`/`.ru` domain shares a CDN IP with non-exempt sites, `nftset` IP entries will also allow that CDN IP directly during the set timeout window.
-  - **Client DoH / DoT:** Encrypted client DNS (DoH `443`, Android Private DNS `853`) bypasses router DNS snooping; `853` is rejected, forcing DNS back through router `53` or keeping unknown flows safely inside WireGuard.
-  - **Performance expectation (unmeasured):** Single-core 1000 MHz MIPS 24Kc without SIMD/AES-NI software-encrypts ChaCha20-Poly1305 WireGuard; 500 Mbps WAN line rate over VPN will likely CPU-saturate well below wire speed (direct WAN PPPoE bypasses WireGuard crypto). Must be measured via `iperf3` on hardware.
+---
+
+## 4. LuCI & RPC Input / Secret Protection (`wr1500-vpn`)
+
+- **Least-Privilege `rpcd` ACL ([`luci-app-wr1500-vpn.json`](package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json)):** Read (`status`, `validate`, `export_config`) and write (`set_mode`, `apply`, `import_config`) scoped strictly to `wr1500.vpn` + `wr1500_vpn` UCI.
+- **Zero Secret Leakage in Status / Exports / Logs:** [`wr1500_vpn.uc`](package/network/config/wr1500-vpn/files/wr1500_vpn.uc) parses `wg show <iface> dump` columns strictly skipping private/preshared key columns, never calls `/etc/config/network` key fields in `export_config`, and logs only operational mode/error messages.
+- **Injection & Misconfiguration Defense:** [`apply.sh`](package/network/config/wr1500-vpn/files/apply.sh) rejects malformed shell/nft metacharacters, unsafe `DIRECT` CIDRs (`0.0.0.0/0`, RFC1918, `100.64.0.0/10`, `26.0.0.0/8`, `< /8`), non-UCI interface names, invalid ports/MACs, and validates `nft -c -f` before atomic kernel apply (`S22`, `S23`).
+- **`libubox` `jshn -r` Key Sanitization:** Preserves Phase 1/2 hardening (`835f17d5cb`) restricting `jshn` key emission to `[A-Za-z0-9_.:-]`.
+- **Kernel & Driver Memory / Bus Fixes Preserved:** Includes Phase 1/2 fixes for `rtw89` (`105` radar lock, `128` RX tag retry bounds, `124` console throttle, `123` queue teardown, `132` PS buffer atomic lock/accounting), `rtl8197f_eth.c` ring bounds, `spi-realtek-spic.c` TX bounds, and `rt-loader` cache `sync; ehb` + `memcpy()` return.
+
+---
+
+## 5. Backdoors, Telemetry & Malicious Code Audit
+
+- Searched all added/modified files (`origin/main..HEAD` + Phase 3 diffs) and upstream feed manifest:
+  - **Telemetry / Call-home:** None. `luci-theme-proton2025` GitHub version-check JS removed; no analytics, cron phone-home, or unauthorized remote endpoints exist.
+  - **Hardcoded Credentials / SSH Keys:** None added; `99-wr1500-hardening` preserves OpenWrt unprovisioned LAN-only setup.
+  - **Binary Firmware Blobs:** Only the two upstream-fork Wi-Fi firmwares remain: `package/firmware/rtw8197g-firmware/files/rtw8197g_fw.bin` (`60,368` B) and `package/firmware/rtw8832br-firmware/files/rtw8832br_fw.bin` (`951,288` B), required by `kmod-rtw88-8197ge` and `kmod-rtw89-8852ce` (unmodified vs `tdrkDev/OpenWRT-WR1500` upstream fork; verified binary provenance beyond fork diff requires vendor hash comparison).

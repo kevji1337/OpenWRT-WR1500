@@ -1,50 +1,43 @@
-# Release Readiness Checklist — OpenWRT-WR1500 (`94ce869aa1`)
+# Release Readiness Checklist — OpenWRT-WR1500 (`7420e785b8`)
 
-**Overall Verdict:** **`NO-GO` for unattended daily production** | **`CONDITIONAL GO` ONLY as an Experimental Bench Build** after completing Pre-Flash Gate (`WR-STOCK-2.3.10` verification) and full `HARDWARE_VALIDATION.md` bench suite.
-
----
-
-## A. Confirmed by Automated & Local Tests
-
-- [x] **TFTP installer & emulator test suite (`tools/wr1500-installer/`):** `10/10` Python unit tests passed (`unittest discover`, including localhost UDP TFTP emulator, IP source check, duplicate ACK drain, size limit, `OEM_BOOT`, SHA-256 verification) — verified locally (`0.321s`) and in GitHub Actions run `48257088832`.
-- [x] **Patch series integrity & apply test:** `149` patches verified for unified diff hunk counts (`PATCH_CHECK errors=0`); all `30` `subsys/rtl` patches dry-applied cleanly against `backports-7.2`; `make target/linux/prepare` & `make package/kernel/mac80211/prepare` succeeded with `set -o pipefail` in CI `48257088832`.
-- [x] **Full OpenWrt Linux Firmware Compilation (`48257088832`, commit `94ce869aa1`):**
-  - Built `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin` (**10,944,571 B**, SHA-256 `de22f547bc51429c8070addc3c9a87c62623ca1e8922aa17aedb3752898344d0`).
-  - Built `openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-sysupgrade.bin` (**10,748,177 B**, SHA-256 `9a519377c1283c446b9bc766362ae8369bbdabb60139dc69595e3d9fdfab89c3`).
-  - Built `openwrt-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin` (**10,281,031 B**, SHA-256 `545ddadbece7116fccbcfe09ed3c00726c10768fc3ce41f86e8b1fdf40ecf85a`).
-  - Baseline comparison image (`72e80657cd`, CI `48170062406`) also built cleanly (`9,633,851 B` recovery / `9,437,459 B` sysupgrade).
-- [x] **Built Recovery Header & SHA-256 Check:** Downloaded hardened `recovery.bin` verified locally with `recovery_install.py` (`OEM_BOOT` at `0x1FC00`, payload `10,747,963 B` < `16,384,000 B`, matches `sha256sums`).
-- [x] **Kernel ABI & Package Manifest Consistency:** Hardened `kernel 6.18.52~900b89f5acdee095e51c94eedaf30f94-r1` matches `packages.adb` (`86` pkgs) and `profiles.json`; `dnsmasq-full 2.93-r3` with `-DHAVE_NFTSET` confirmed; `luci-theme-proton2025` & `custom-feed` absent.
-- [x] **`nftables` Kill Switch Syntax (`sudo nft -c -f`):** Passed cleanly in CI `48257088832`.
-- [x] **Build Tools Check (`realtek-cvimg.py`, `sh -n`):** Passed locally and in CI `48257088832`.
+- **Target Hardware:** Cudy WR1500 V1.0 EU (`R76`, Realtek RTL8197FH-VE5-CG, MIPS 24Kc 1000 MHz, 128 MiB DDR2, 16 MiB SPI-NOR, RTL8367RB-VC switch, RTL8197G 2.4 GHz + RTL8832BR(E) 5 GHz)
+- **Evaluated Build:** Commit `7420e785b8290438196fe30bc8172f0c87be8790` ([CI Run `48572943216`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48572943216))
+- **Final Verdict:** **`GO FOR HARDWARE TESTING`** (`CONDITIONAL GO` for controlled bench testing; **`NO-GO` for unattended 24/7 daily production** until hardware bench checks pass and `CVE-2026-139281` kernel backport is evaluated)
 
 ---
 
-## B. Confirmed by Static Analysis
+## 1. Static Verified
 
-- [x] **`cppcheck` (`48257088832`):** Checked `rtl8197f_eth.c`, `rtl8197f_nat.c`, `spi-realtek-spic.c`, `rtl819x_wdt.c`, `pcie-realtek.c`, `rt-loader/src/memory.c`, `cudy-bdinfo-read.c`. Zero bugs in our patches; caught original `memcpy()` missing `return` in `rt-loader/src/memory.c:99` (fixed in `e8d7a3c121`).
-- [x] **Cross-Compiler Diagnostics (`GCC 14.4.0`):** `0` C compiler warnings in `logs/target/linux/compile.txt`, `logs/package/kernel/mac80211/regular/compile.txt`, `cudy-bdinfo-read`, `luci-app-cpuclk`, `libubox`.
-- [x] **`shellcheck` (`48257088832`):** `0` warnings on `tftp.sh`, `99-wr1500-hardening`, `04_defaults`, and `verify-profile.sh`.
-- [x] **Resolved `.config` Audit:** Confirmed `KERNEL_CC_STACKPROTECTOR_STRONG=y`, `KERNEL_KALLSYMS=y`, `PKG_CC_STACKPROTECTOR_STRONG=y`, `PKG_FORTIFY_SOURCE_2=y`, `PKG_RELRO_FULL=y`, `SIGNED_PACKAGES=y`, `SIGNATURE_CHECK=y`, `JSON_CYCLONEDX_SBOM=y`.
+- [x] **Cross-compiler mitigations (`GCC 14.4.0`):** `logs_dnsmasq_full_compile.txt` and `logs_dropbear_compile.txt` confirm `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, `-Wl,-z,now -Wl,-z,relro`, `-specs=.../hardened-ld-pie.specs`; `resolved.config` confirms `CONFIG_KERNEL_STACKPROTECTOR_STRONG=y`, `CONFIG_KERNEL_KALLSYMS=y`, `CONFIG_IMAGEOPT=y`, `CONFIG_VERSIONOPT=y`, `CONFIG_SIGNATURE_CHECK=y`, `CONFIG_PACKAGE_dnsmasq-full=y`.
+- [x] **Static analysis (`48572943216`):** `shellcheck` (`0` issues in `audit/phase3-artifacts/shellcheck.txt`), `cppcheck` (`0` custom C errors in `audit/phase3-artifacts/cppcheck.txt`), kernel compile logs (`0` C warnings in `logs_target_linux_compile.txt`, `0` C warnings in `wr1500-vpn`).
+- [x] **Feed & APK isolation:** `packages.tdrk.dev` (`custom-feed`) and `luci-theme-proton2025` removed; all 5 feeds pinned by commit SHA in `feeds.conf.default` / `feeds.buildinfo`.
+- [x] **Backdoor & Secret Scan:** Zero hardcoded SSH keys, zero hidden telemetry/cron/init scripts, and zero private signing keys in tracked git history or build artifacts.
+- [x] **MTD Flash Boundaries & Stock Rollback Images Verified:** Official `WR1500-R76-2.3.14-20261125-184700-flash.bin` (`15,184,116` B, SHA-256 `15244ec9efc444f2fd959221b3389ab3f78a27d039d4007fdb8ad7e6b5c7251d`) and `WR1500-R76-2.3.1-20250328-195333-flash.bin` (`15,331,571` B) contain `OEM_BOOT` at `0x1FC00`, board ID `R76`, signature `cr6c`; `intermediate-WR1500-L101` rejected as `L101` without `OEM_BOOT`.
 
----
+## 2. Build Verified
 
-## C. Requires Physical Hardware Validation (Unverified on Silicon)
+- [x] **Two Clean Parallel CI Builds (`48572943216`):**
+  - `repro-pass-1` (`55m 37s`, AWS `ip-10-0-133-181`): `recovery.bin` **`9,371,707` B** (`69760db68c25c128...`), `sysupgrade.bin` **`9,175,329` B** (`cfe85d8f304ed6fc...`), `initramfs-kernel.bin` **`8,826,456` B** (`ef0468b739b1ee35...`).
+  - `repro-pass-2` (`1h 1m 52s`, Azure `runnervmdxvd2`): `recovery.bin` **`9,371,707` B** (`3ceadc37536ca4ab...`), `sysupgrade.bin` **`9,175,329` B** (`851f5eda286a592b...`).
+  - `7,208,671` bytes (~6.87 MiB) free space remaining inside the `16,384,000` B `firmware` partition for JFFS2 overlay.
+- [x] **Deterministic Metadata & ABI:** Identical `config.buildinfo`, `feeds.buildinfo`, `version.buildinfo`, `resolved.config`, `vermagic` (`a7ec18b5a4fa9cd5438b46fc14848c22`), `.manifest` (`189` pkgs), and verbatim `SBOM.cdx.json` (`25,937` B, `d6827bdb58d501d6c001062e39250291cd76704fabcf2469b6918fe63fdc4a98`).
 
-- [ ] Real boot on **Cudy WR1500 V1.0 EU** + `/dev/mtd0..mtd4` backup verification.
-- [ ] First-boot Wi-Fi disabled state + LAN HTTPS LuCI/SSH setup flow.
-- [ ] `rtw88` (2.4 GHz) & `rtw89` (5 GHz) multi-STA stability, `rx_tag_late`/`rx_tag_dropped` under load, and `mac80211` `ps_buffer` debugfs telemetry (`WR-01`, `WR-02`, `WR-04`).
-- [ ] Thermal behavior, `SOFTLOCKUP_PANIC` stability, WPS 1000 MHz failsafe (`300-05`), and `pcie-realtek.c` (`WR-13`) fault behavior under continuous load.
-- [ ] `rtl8197f_eth.c` TX TSO/checksum & `rtl8365mb` port mapping at Gigabit line rate.
-- [ ] PPPoE + WireGuard + `pbr` (`dnsmasq-full` `nftset`) + `90-wr1500-vpn-killswitch.nft` live leak testing (`tcpdump` WAN on tunnel drop / `fw4` reload / PPPoE flap) and `iperf3` MIPS throughput measurement.
-- [ ] `sysupgrade` preservation across reboots and verified TFTP rollback to stock Cudy `2.3.10`.
+## 3. Automated Test Verified
 
----
+- [x] **TFTP Recovery Installer (`tools/wr1500-installer/`):** `13/13` Python unit & localhost UDP TFTP emulator tests pass (`python -m unittest discover`). Verified directly on built CI `48572943216` images: `recovery.bin --dry-run` exits `0` with zero network packets; `sysupgrade.bin` and `initramfs-kernel.bin` are both rejected with exit `1`.
+- [x] **Linux Network Namespaces VPN & Kill Switch Suite (`tests/netns/run_vpn_tests.py`):** **`29/29` scenarios PASSED (`0` WAN leaks)** in CI `48572943216` (`2m 16s`, `audit/phase3-artifacts/netns_test_results.json`), covering `wg0` up/down/endpoint unreachable/stale handshake, `apply` hot-reload, `fw4` restart & flush, dynamic WAN interface switch, PPPoE-style reconnect, WAN IP change, cold boot (`apply` after failure), DNS restart & TTL expiry (`dnsmasq-full` `nftset`), shared CDN IP split, TCP/UDP/QUIC, IPv6 block, DoT/DoQ block, invalid UCI rollback, DIRECT reachability across VPN failure, LAN/LuCI preservation, and atomic transitions between `split`, `full`, and `direct` modes.
 
-## D. Could Not Be Verified / Remaining Blockers
+## 4. Hardware Validation Required (Mandatory Bench Sign-Off)
 
-- [ ] **Stock `WR1500-R76-2.3.10-20251215-170019-flash.zip` Recovery Compatibility:** Vendor `.zip` was NOT downloaded or checked for `OEM_BOOT` at `0x1FC00` (must be checked before flashing OpenWrt).
-- [ ] **Two-Pass Reproducibility & Self-Hosted APK Repo:** Single-pass build verified; two identical rebuilds were not run to save CI minutes, and `CONFIG_VERSIONOPT` was dropped because `CONFIG_IMAGEOPT=y` wasn't set (image stays isolated from `tdrk.dev`, using ephemeral CI signing key).
-- [ ] **Unmitigated Hardware NAPT Bypass (`WR-03`) if Manually Enabled:** `flow_offloading_hw` stays off in hardened config; never turn it on with multi-subnet/VPN/Kill Switch setups.
-- [ ] **Known 2026 Upstream CVEs in Snapshot Components:** Kernel `6.18.52` (`CVE-2026-139281` mitigated in VPN profile via IPv6 block), `dnsmasq 2.93` (`CVE-2026-4892`, `CVE-2026-12725`), `mbedtls 3.6.7`, `openssl 3.5.8` — run Trivy/Grype on `SBOM.cdx.json` and pull upstream package security bumps before long-term WAN deployment.
-- [ ] **`WR-15` Residual Edge Cases:** `purge_old_ps_buffers()` 1-frame-per-STA limit / `bc_buf` and `101` DT probe `kfree(sband)` / `-EPROBE_DEFER` left conservatively unchanged without hardware testing.
+- [ ] Pre-flash `cfg` (`mtd1`) and `bdinfo` (`mtd2`) dump via UART or first-boot SSH/LuCI (`cudy-bdinfo-read` + `dd` of `/dev/mtd0..5`).
+- [ ] First-boot initial access over Ethernet (`https://192.168.1.1`), verify Wi-Fi disabled by default and root password onboarding works cleanly.
+- [ ] Live `rtl8197f_eth` + `rtl8365mb` WAN/LAN port mapping, PPPoE authentication with ISP, and WireGuard tunnel establishment under real traffic.
+- [ ] Real `rtw88` (`2.4 GHz`) and `rtw89` (`5 GHz` RTL8832BR) multi-client stability, `rx_tag` counters, thermal behavior (no 1.2 GHz overclock), and `128 MiB` RAM pressure under `500 Mbps` load / bufferbloat (`SQM` optional).
+- [ ] Verified stock TFTP rollback test to `WR1500-R76-2.3.14-20261125-184700-flash.bin` (or `2.3.1`).
+
+## 5. Unresolved / Explicitly Documented Limitations
+
+- **Unpatched Kernel IPv6 Fragment Bug (`CVE-2026-139281`):** Linux `6.18.52` predates upstream `6.18.65` fix (`find_prev_fhdr` `u8` truncation in `nf_conntrack_reasm.c`). Mitigated in `wr1500-vpn` by blocking IPv6 forwarding (`family ip6`) and omitting `kmod-nf-conntrack6`, but OpenWrt kernel bump `>= 6.18.65` is required before long-term IPv6 WAN exposure.
+- **Bit-for-Bit Binary Non-Reproducibility:** Clean builds on separate hosts produce identical metadata/sizes but differ in compressed `.bin` bytes (`SIGNING_KEY_STRATEGY=ephemeral_per_build` + kernel compression delta).
+- **Trivy SBOM Blind Spot:** Trivy `0.69.3` skips OpenWrt CPE-only CycloneDX entries (`0` scanned).
+- **DoH Port-443 & Shared CDN Limitation:** Standard DoH over TCP/443 cannot be separated from generic HTTPS solely by port rules without disabling browser/client DoH or using explicit resolver IPs; DIRECT/VPN domain overlap on shared CDN IPs follows conservative policy (`allow_direct` + TTL refresh).

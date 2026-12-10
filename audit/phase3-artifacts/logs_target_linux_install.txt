@@ -1,0 +1,174 @@
+make[5]: warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.
+make[5]: warning: jobserver unavailable: using -j1.  Add '+' to parent make rule.
+WARNING: modpost: missing MODULE_DESCRIPTION() in fs/pstore/pstore.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in fs/pstore/ramoops.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/geniv.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/seqiv.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/cmac.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/hmac.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/sha512.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/sha3_generic.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/drbg.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in crypto/jitterentropy_rng.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crc/crc-ccitt.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crypto/libchacha.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crypto/libchacha20poly1305.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crypto/libcurve25519.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crypto/libpoly1305.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/crypto/libsha512.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in lib/reed_solomon/reed_solomon.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/dsa/realtek/realtek_dsa.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/dsa/realtek/rtl8365mb.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/wireguard/wireguard.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/ppp/ppp_generic.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/ppp/ppp_async.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/ppp/pppox.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/ppp/pppoe.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/net/slip/slhc.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/i2c/i2c-core.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/i2c/i2c-dev.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in drivers/hwmon/hwmon.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/act_gact.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/act_mirred.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/act_skbedit.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/sch_htb.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/sch_hfsc.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/sch_ingress.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/sch_tbf.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/sch_cake.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_u32.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_route.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_fw.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_basic.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_flow.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/cls_matchall.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/sched/em_u32.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nfnetlink.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_conntrack.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_conntrack_netlink.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_log_syslog.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_nat.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_tables.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_numgen.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_ct.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_flow_offload.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_limit.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_nat.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_quota.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_reject.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_reject_inet.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_log.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_masq.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_redir.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_hash.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_fib.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_fib_inet.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nft_chain_nat.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_flow_table.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/netfilter/nf_flow_table_inet.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/netfilter/nf_defrag_ipv4.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/netfilter/nf_reject_ipv4.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/netfilter/nft_reject_ipv4.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/netfilter/nft_fib_ipv4.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/ip_tunnel.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv4/udp_tunnel.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv6/netfilter/nf_defrag_ipv6.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv6/netfilter/nf_reject_ipv6.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv6/netfilter/nft_reject_ipv6.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv6/netfilter/nft_fib_ipv6.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/ipv6/ip6_udp_tunnel.o
+WARNING: modpost: missing MODULE_DESCRIPTION() in net/dsa/tag_rtl8_4.o
+Pseudo file "dev" exists in source filesystem "/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/root-realtek/dev".
+Ignoring, exclude it (-e/-ef) to override.
+Parallel mksquashfs: Using 4 processors
+Creating 4.0 filesystem on /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/root.squashfs, block size 1048576.
+[|                                                               ]   0/947   0%[===============================================================/] 996/996 100%
+
+Exportable Squashfs 4.0 filesystem, xz compressed, data block size 1048576
+	compressed data, compressed metadata, compressed fragments,
+	no xattrs, compressed ids
+	duplicates are removed
+Filesystem size 5867.32 Kbytes (5.73 Mbytes)
+	31.84% of uncompressed filesystem size (18424.82 Kbytes)
+Inode table size 9404 bytes (9.18 Kbytes)
+	21.55% of uncompressed inode table size (43648 bytes)
+Directory table size 13716 bytes (13.39 Kbytes)
+	49.52% of uncompressed directory table size (27700 bytes)
+Number of duplicate files found 18
+Number of inodes 1317
+Number of files 959
+Number of fragments 20
+Number of symbolic links 228
+Number of device nodes 1
+Number of fifo nodes 0
+Number of socket nodes 0
+Number of directories 129
+Number of hard-links 0
+Number of ids (unique uids + gids) 1
+Number of uids 1
+	root (0)
+Number of gids 1
+	root (0)
+make[6]: Entering directory '/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/target/linux/realtek/image/rt-loader'
+Create piggy backed rt-loader, loading appended kernel binary "/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin"
+mipsel-openwrt-linux-musl-gcc -fpic -msoft-float -Iinclude -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/startup.o src/startup.S
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/main.o src/main.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/board.o src/board.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/memory.o src/memory.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/unlzma.o src/unlzma.c
+mipsel-openwrt-linux-musl-objcopy -I binary -O elf32-tradlittlemips --rename-section .data=.kernel /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/image.o
+mipsel-openwrt-linux-musl-ld -static -nostdlib -T linker/linker.ld --no-warn-mismatch -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/image.elf  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/startup.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/main.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/board.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/memory.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/src/unlzma.o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/image.o
+mipsel-openwrt-linux-musl-objcopy -O binary /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/image.elf /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.new
+rm -rf /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/cudy_wr1500-kernel.bin.build/
+make[6]: Leaving directory '/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/target/linux/realtek/image/rt-loader'
+Image Name:   MIPS OpenWrt Linux-6.18.52
+Created:      Thu Dec 10 14:51:26 2026
+Image Type:   MIPS Linux Kernel Image (uncompressed)
+Data Size:    3074780 Bytes = 3002.71 KiB = 2.93 MiB
+Load Address: 80100000
+Entry Point:  80100000
+make[6]: Entering directory '/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/target/linux/realtek/image/rt-loader'
+Create piggy backed rt-loader, loading appended kernel binary "/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin"
+mipsel-openwrt-linux-musl-gcc -fpic -msoft-float -Iinclude -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/startup.o src/startup.S
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/main.o src/main.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/board.o src/board.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/memory.o src/memory.c
+mipsel-openwrt-linux-musl-gcc -fpic -mabicalls -O3 -fno-builtin-printf -Iinclude -DFLASH_ADDR=0x0 -DKERNEL_ADDR=0x80100000 -DSOC_RTL8197F -c -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/unlzma.o src/unlzma.c
+mipsel-openwrt-linux-musl-objcopy -I binary -O elf32-tradlittlemips --rename-section .data=.kernel /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/image.o
+mipsel-openwrt-linux-musl-ld -static -nostdlib -T linker/linker.ld --no-warn-mismatch -o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/image.elf  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/startup.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/main.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/board.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/memory.o  /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/src/unlzma.o /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/image.o
+mipsel-openwrt-linux-musl-objcopy -O binary /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/image.elf /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.new
+rm -rf /home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/build_dir/target-mipsel_24kc_musl/linux-realtek_rtl8197f/tmp/openwrt-wr1500-hardened-snapshot-r36722-7420e785b8-realtek-rtl8197f-cudy_wr1500-initramfs-kernel.bin.build/
+make[6]: Leaving directory '/home/runner/work/OpenWRT-WR1500/OpenWRT-WR1500/target/linux/realtek/image/rt-loader'
+6005+1 records in
+6005+1 records out
+3074844 bytes (3.1 MB, 2.9 MiB) copied, 0.00566421 s, 543 MB/s
+6005+1 records in
+6005+1 records out
+3074844 bytes (3.1 MB, 2.9 MiB) copied, 0.00569298 s, 540 MB/s
+46+1 records in
+47+0 records out
+3080192 bytes (3.1 MB, 2.9 MiB) copied, 0.00105485 s, 2.9 GB/s
+46+1 records in
+47+0 records out
+3080192 bytes (3.1 MB, 2.9 MiB) copied, 0.00102096 s, 3.0 GB/s
+11734+1 records in
+11734+1 records out
+6008136 bytes (6.0 MB, 5.7 MiB) copied, 0.00896963 s, 670 MB/s
+padding image to 008ab000
+padding image to 008ac000
+padding image to 008b0000
+padding image to 008c0000
+11734+1 records in
+11734+1 records out
+6008136 bytes (6.0 MB, 5.7 MiB) copied, 0.0117583 s, 511 MB/s
+padding image to 008ab000
+padding image to 008ac000
+padding image to 008b0000
+padding image to 008c0000
+127+0 records in
+127+0 records out
+130048 bytes (130 kB, 127 KiB) copied, 9.7255e-05 s, 1.3 GB/s
+0+1 records in
+1+0 records out
+196608 bytes (197 kB, 192 KiB) copied, 0.000125049 s, 1.6 GB/s
+time: target/linux/install#36.87#5.95#29.05

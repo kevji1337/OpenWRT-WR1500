@@ -1,0 +1,29 @@
+Grype SBOM Summary (48572943216 pass1, BOM sha256=d6827bdb58d501d6c001062e39250291cd76704fabcf2469b6918fe63fdc4a98)
+Total match rows: 208505
+Kernel + kmod-* packages sharing CPE cpe:/o:linux:linux_kernel:6.18.52: 60
+Unique kernel CVEs: 3475 -> {'Critical': 72, 'Medium': 186, 'High': 738, 'Unknown': 2474, 'Low': 5}
+Userspace matches: 5
+
+Userspace matches:
+  - zlib@1.3.2 | CVE-2026-85091 | High | zlib 1.2.11 through 1.3.2 contains a heap buffer overflow: after an underlying write() fails, gz_write() returns without resetting strm.next
+  - busybox@1.38.0 | CVE-2026-38754 | High | A heap overflow in the ifsbreakup() function (shell/ash.c) of Busybox v1.38.0 allows attackers to cause a Denial of Service (DoS) via supply
+  - libmbedtls@3.6.7 | CVE-2025-66442 | Medium | In Mbed TLS through 4.0.0, there is a compiler-induced timing side channel (in RSA and CBC/ECB decryption) that only occurs with LLVM's sele
+  - busybox@1.38.0 | CVE-2026-38755 | High | A heap overflow in the evalcommand() function (shell/ash.c) of Busybox v1.38.0 allows attackers to cause a Denial of Service (DoS) via suppl
+  - busybox@1.38.0 | CVE-2026-38753 | High | A use-after-free in the awk_sub() function (editors/awk.c) of Busybox v1.38.0 allows attackers to cause a Denial of Service (DoS) via supply
+
+Sample Critical kernel CPE matches (first 15 sorted):
+  - CVE-2026-100051 | Critical | In the Linux kernel, the following vulnerability has been resolved:  rds: fix out-of-bounds conn_path walks via handshake exthdrs  Both the 
+  - CVE-2026-100100 | Critical | In the Linux kernel, the following vulnerability has been resolved:  nvmet: require authentication before property set  I/O queues do not pe
+  - CVE-2026-138816 | Critical | In the Linux kernel, the following vulnerability has been resolved:  nvme-rdma: don't complete a request after a bogus remote invalidation  
+  - CVE-2026-138871 | Critical | In the Linux kernel, the following vulnerability has been resolved:  nilfs2: validate directory position after llseek in readdir  nilfs_read
+  - CVE-2026-139112 | Critical | In the Linux kernel, the following vulnerability has been resolved:  rnbd-srv: publish the sess_dev at the end of OPEN  rnbd_sess_dev_alloc(
+  - CVE-2026-139113 | Critical | In the Linux kernel, the following vulnerability has been resolved:  rnbd-srv: fix use-after-free on two CLOSE messages  process_msg_close()
+  - CVE-2026-139115 | Critical | In the Linux kernel, the following vulnerability has been resolved:  block/rnbd-srv: don't free the device on a sysfs error  rnbd_srv_create
+  - CVE-2026-139120 | Critical | In the Linux kernel, the following vulnerability has been resolved:  blk-mq: set up a queue under tag_list_lock  blk_mq_init_allocated_queue
+  - CVE-2026-139121 | Critical | In the Linux kernel, the following vulnerability has been resolved:  blk-mq: exit the hctxs of a queue under tag_list_lock  blk_mq_update_nr
+  - CVE-2026-139281 | Critical | In the Linux kernel, the following vulnerability has been resolved:  netfilter: nf_conntrack: avoid truncating IPv6 nexthdr offset  find_pre
+  - CVE-2026-139768 | Critical | In the Linux kernel, the following vulnerability has been resolved:  dlm: fix buffer overflow from negative len in dlm_search_rsb_tree  comm
+  - CVE-2026-31501 | Critical | In the Linux kernel, the following vulnerability has been resolved:  net: ti: icssg-prueth: fix use-after-free of CPPI descriptor in RX path
+  - CVE-2026-31589 | Critical | In the Linux kernel, the following vulnerability has been resolved:  mm: call ->free_folio() directly in folio_unmap_invalidate()  We can on
+  - CVE-2026-43414 | Critical | In the Linux kernel, the following vulnerability has been resolved:  scsi: qla2xxx: Completely fix fcport double free  In qla24xx_els_dcmd_i
+  - CVE-2026-53260 | Critical | In the Linux kernel, the following vulnerability has been resolved:  tcp: Add preempt_{disable,enable}_nested() in reqsk_queue_hash_req().  

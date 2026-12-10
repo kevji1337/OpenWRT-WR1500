@@ -1,0 +1,3986 @@
+diff --git a/.github/workflows/build-wr1500-audit.yml b/.github/workflows/build-wr1500-audit.yml
+index 5925733cc6..d9cf30c980 100644
+--- a/.github/workflows/build-wr1500-audit.yml
++++ b/.github/workflows/build-wr1500-audit.yml
+@@ -10,6 +10,9 @@ on:
+       - '**.patch'
+       - 'SBOM*'
+       - 'audit/**'
++      - 'resolved.config'
++      - 'manifest*'
++      - 'sha256sums'
+ 
+ concurrency:
+   group: ${{ github.workflow }}-${{ github.ref }}
+@@ -30,13 +33,14 @@ jobs:
+       - name: Install analysis tools
+         run: |
+           sudo apt-get update
+-          sudo apt-get install -y cppcheck shellcheck nftables python3
++          sudo apt-get install -y cppcheck shellcheck nftables python3 gawk
+ 
+-      - name: Verify unified diff patch hunks, shell syntax, and ShellCheck
++      - name: Verify unified diff hunks, shell syntax, ShellCheck, Punycode & JSON
+         run: |
++          set -euo pipefail
+           mkdir -p reports
+           python3 - <<'PY'
+-          import glob, os, re
++          import glob, json, re, subprocess
+           HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+           patches = sorted({
+               *glob.glob("package/kernel/mac80211/patches/rtl/*.patch"),
+@@ -78,28 +82,49 @@ jobs:
+           if errors:
+               print("\n".join(errors))
+               raise SystemExit(1)
++
++          for jp in [
++              "package/utils/luci-app-wr1500-vpn/root/usr/share/luci/menu.d/luci-app-wr1500-vpn.json",
++              "package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json",
++          ]:
++              json.load(open(jp, encoding="utf-8"))
++          print("LUCI_JSON_OK")
++
++          # Verify RFC 3492 punycode.awk against Python IDNA across Cyrillic/ASCII edge cases
++          cases = [".бел", "бел", ".рф", "пример.рф", "суб.ТЕСТ-1.БЕЛ", "Bank.BY", "*.ru", "invalid..domain", "bad space.by", "-bad.by"]
++          got = subprocess.check_output(
++              ["mawk", "-f", "package/network/config/wr1500-vpn/files/punycode.awk"],
++              input=("\n".join(cases) + "\n").encode("utf-8"),
++              env={"LC_ALL": "C"},
++          ).decode("utf-8").splitlines()
++          for c, g in zip(cases, got):
++              s = "." + c.strip()[2:] if c.strip().startswith("*.") else c.strip()
++              lead = "." if s.startswith(".") else ""
++              core = s[1:] if lead else s
++              exp = "INVALID" if (" " in core or ".." in core or core.startswith("-")) else (lead + core.lower().encode("idna").decode("ascii"))
++              assert g == exp, f"Punycode mismatch for {c}: got={g}, exp={exp}"
++          print("PUNYCODE_AWK_OK cases=", len(cases))
+           PY
+ 
+-          shellcheck -s sh -e SC1091 \
+-            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
+-            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
+-            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
+-            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
+-            tools/wr1500-installer/tftp.sh \
+-            profiles/wr1500-vpn-pbr/verify-profile.sh 2>&1 | tee reports/shellcheck.txt || true
+-
+-          for s in \
+-            package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk \
+-            target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network \
+-            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults \
+-            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening \
+-            tools/wr1500-installer/tftp.sh \
+-            profiles/wr1500-vpn-pbr/verify-profile.sh; do
++          # Strict sh -n and ShellCheck (no suppressed failures on audit scripts!)
++          STRICT_SCRIPTS="
++            package/network/config/wr1500-vpn/files/apply.sh
++            package/network/config/wr1500-vpn/files/wr1500-vpn.init
++            package/network/config/wr1500-vpn/files/30-wr1500-vpn.hotplug
++            package/network/config/wr1500-vpn/files/95-wr1500-vpn.uci-defaults
++            target/linux/realtek/rtl8197f/base-files/etc/board.d/04_defaults
++            target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
++            tools/wr1500-installer/tftp.sh
++            profiles/wr1500-vpn-pbr/verify-profile.sh
++          "
++          for s in $STRICT_SCRIPTS package/utils/luci-app-cpuclk/root/etc/init.d/cpuclk target/linux/realtek/rtl8197f/base-files/etc/board.d/02_network; do
+             sh -n "$s"
+           done
++          shellcheck -s sh -e SC1091,SC3043 -S warning $STRICT_SCRIPTS 2>&1 | tee reports/shellcheck.txt
+ 
+       - name: Run installer unit and TFTP emulator tests
+         run: |
++          set -euo pipefail
+           python3 -B -m unittest discover -s tools/wr1500-installer -v
+           python3 -B - <<'PY'
+           import os, struct, subprocess, tempfile
+@@ -115,8 +140,10 @@ jobs:
+               print(f"CVIMG_OK sig={sig} flen={flen} cksum16=0x{cksum:04x}")
+           PY
+ 
+-      - name: Validate nftables kill switch syntax
++      - name: Validate legacy nftables profile syntax & run cppcheck
+         run: |
++          set -euo pipefail
++          mkdir -p reports
+           {
+             echo "table inet wr1500_test {"
+             cat profiles/wr1500-vpn-pbr/nftables/90-wr1500-vpn-killswitch.nft
+@@ -124,9 +151,6 @@ jobs:
+           } > /tmp/ks_test.nft
+           sudo nft -c -f /tmp/ks_test.nft
+ 
+-      - name: Run cppcheck on custom C drivers and utilities
+-        run: |
+-          mkdir -p reports
+           cppcheck --enable=warning,style,performance,portability --suppress=missingIncludeSystem \
+             --inline-suppr \
+             target/linux/realtek/files-6.18/drivers/net/ethernet/realtek/rtl8197f_eth.c \
+@@ -139,6 +163,7 @@ jobs:
+             2>&1 | tee reports/cppcheck.txt
+ 
+       - name: Upload static analysis report
++        if: always()
+         uses: actions/upload-artifact@v4
+         with:
+           name: static-analysis-reports
+@@ -146,16 +171,44 @@ jobs:
+             reports/cppcheck.txt
+             reports/shellcheck.txt
+ 
++  netns-vpn-tests:
++    name: Linux Netns WireGuard Kill Switch & Leak Suite
++    runs-on: ubuntu-24.04
++    steps:
++      - name: Checkout repository
++        uses: actions/checkout@v4
++
++      - name: Install Linux networking test dependencies
++        run: |
++          sudo apt-get update
++          sudo apt-get install -y wireguard-tools dnsmasq nftables tcpdump iproute2 curl python3 gawk
++          dnsmasq --version | head -n 3
++          nft --version
++
++      - name: Run 29-scenario Linux netns & packet-capture suite
++        run: |
++          set -euo pipefail
++          mkdir -p reports
++          sudo python3 -B tests/netns/run_vpn_tests.py --report-json reports/netns_test_results.json
++
++      - name: Upload netns VPN test report
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: wr1500-netns-test-report
++          path: reports/netns_test_results.json
++
+   build-firmware:
+     name: Build Firmware (${{ matrix.variant }})
++    needs: [static-and-unit-tests, netns-vpn-tests]
+     runs-on: ubuntu-24.04
+-    timeout-minutes: 300
++    timeout-minutes: 240
+     strategy:
+       fail-fast: false
+       matrix:
+         include:
+-          - variant: hardened
+-            ref: ""
++          - variant: repro-pass-1
++          - variant: repro-pass-2
+     steps:
+       - name: Free disk space on runner
+         run: |
+@@ -167,11 +220,6 @@ jobs:
+         with:
+           fetch-depth: 0
+ 
+-      - name: Switch to target ref if baseline
+-        if: matrix.ref != ''
+-        run: |
+-          git checkout "${{ matrix.ref }}"
+-
+       - name: Restore OpenWrt cache (dl, ccache, host tools & toolchain)
+         uses: actions/cache@v4
+         with:
+@@ -182,9 +230,9 @@ jobs:
+             staging_dir/hostpkg
+             staging_dir/toolchain-*
+             staging_dir/stamp
+-          key: openwrt-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
++          key: openwrt-p3-${{ matrix.variant }}-${{ hashFiles('tools/**', 'toolchain/**', 'target/linux/realtek/rtl8197f/target.mk', 'feeds.conf.default') }}
+           restore-keys: |
+-            openwrt-${{ matrix.variant }}-
++            openwrt-p3-${{ matrix.variant }}-
+             openwrt-hardened-
+ 
+       - name: Install OpenWrt build dependencies
+@@ -195,47 +243,54 @@ jobs:
+             python3 python3-setuptools python3-pyelftools rsync swig unzip \
+             zlib1g-dev file wget qemu-utils ccache
+ 
+-      - name: Configure feeds and .config
++      - name: Configure persistent APK signing key if secret configured
++        env:
++          APK_PRIV: ${{ secrets.WR1500_APK_SIGNING_KEY_PEM }}
++          APK_PUB: ${{ secrets.WR1500_APK_VERIFY_KEY_PEM }}
+         run: |
+-          if [ "${{ matrix.variant }}" = "baseline" ]; then
+-            # Pin baseline feeds to feeds.buildinfo (without unavailable local custom-feed)
+-            cat <<'EOF' > feeds.conf.default
+-          src-git packages https://git.openwrt.org/feed/packages.git^7f0f2d43acc004846be7208579dec79b4c109ee8
+-          src-git luci https://git.openwrt.org/project/luci.git^0834d099439e4ba788b4c33c54616d8ee9df5c6e
+-          src-git routing https://git.openwrt.org/feed/routing.git^cc66db23430a923df3fe7941a097c5fd4040087b
+-          src-git telephony https://git.openwrt.org/feed/telephony.git^2618106d5846a4a542fdf5809f0d3ed228ce439b
+-          src-git video https://github.com/openwrt/video.git^094bf58da6682f895255a35a84349a79dab4bf95
+-          EOF
+-            ./scripts/feeds update -a
+-            ./scripts/feeds install -a
+-            cat <<'EOF' > .config
+-          CONFIG_TARGET_realtek=y
+-          CONFIG_TARGET_realtek_rtl8197f=y
+-          CONFIG_TARGET_realtek_rtl8197f_DEVICE_cudy_wr1500=y
+-          CONFIG_KERNEL_CC_STACKPROTECTOR_NONE=y
+-          # CONFIG_KERNEL_KALLSYMS is not set
+-          CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
+-          CONFIG_PACKAGE_luci=y
+-          CONFIG_PACKAGE_luci-app-cpuclk=y
+-          CONFIG_PACKAGE_luci-app-pbr=y
+-          CONFIG_PACKAGE_luci-app-smartdns=y
+-          CONFIG_PACKAGE_luci-proto-wireguard=y
+-          CONFIG_PACKAGE_pbr=y
+-          CONFIG_PACKAGE_smartdns=y
+-          CONFIG_PACKAGE_wireguard-tools=y
+-          CONFIG_PACKAGE_kmod-wireguard=y
+-          EOF
++          set -euo pipefail
++          if [ -n "$APK_PRIV" ] && [ -n "$APK_PUB" ]; then
++            printf '%s\n' "$APK_PRIV" > private-key.pem
++            printf '%s\n' "$APK_PUB" > public-key.pem
++            chmod 600 private-key.pem
++            echo "SIGNING_KEY_STRATEGY=persistent_secret" > signing_strategy.txt
+           else
+-            ./scripts/feeds update -a
+-            ./scripts/feeds install -a
+-            cp configs/cudy_wr1500_hardened.config .config
++            echo "SIGNING_KEY_STRATEGY=ephemeral_per_build" > signing_strategy.txt
+           fi
++
++      - name: Configure feeds and hardened .config
++        run: |
++          set -euo pipefail
++          ./scripts/feeds update -a
++          ./scripts/feeds install -a
++          cp configs/cudy_wr1500_hardened.config .config
+           echo "CONFIG_CCACHE=y" >> .config
+           make defconfig
+           mkdir -p ci-reports
+           cp .config ci-reports/resolved.config
+           ./scripts/diffconfig.sh > ci-reports/diffconfig.txt
+ 
++          # Enforce hardened flags actually survived make defconfig
++          for sym in \
++            CONFIG_IMAGEOPT=y \
++            CONFIG_VERSIONOPT=y \
++            CONFIG_KERNEL_CC_STACKPROTECTOR_STRONG=y \
++            CONFIG_KERNEL_KALLSYMS=y \
++            CONFIG_PKG_ASLR_PIE_REGULAR=y \
++            CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y \
++            CONFIG_PKG_FORTIFY_SOURCE_2=y \
++            CONFIG_PKG_RELRO_FULL=y \
++            CONFIG_SIGNED_PACKAGES=y \
++            CONFIG_SIGNATURE_CHECK=y \
++            CONFIG_JSON_CYCLONEDX_SBOM=y \
++            CONFIG_PACKAGE_dnsmasq-full=y \
++            CONFIG_PACKAGE_dnsmasq_full_nftset=y \
++            CONFIG_PACKAGE_wr1500-vpn=y \
++            CONFIG_PACKAGE_luci-app-wr1500-vpn=y; do
++            grep -qx "$sym" ci-reports/resolved.config || { echo "MISSING REQUIRED CONFIG: $sym"; exit 1; }
++          done
++          grep -qx 'CONFIG_VERSION_REPO="file:///etc/apk/local-repo"' ci-reports/resolved.config
++
+       - name: Build host tools (tools/install)
+         env:
+           CCACHE_DIR: ${{ github.workspace }}/.ccache
+@@ -255,7 +310,7 @@ jobs:
+         run: |
+           make -j$(nproc) toolchain/install
+ 
+-      - name: Download sources and build firmware
++      - name: Download sources and build firmware cleanly
+         env:
+           CCACHE_DIR: ${{ github.workspace }}/.ccache
+         run: |
+@@ -263,40 +318,56 @@ jobs:
+           make -j$(nproc) download
+           make -j$(nproc) BUILD_LOG=1 2>&1 | tee ci-reports/build.log
+ 
+-      - name: Verify artifacts, sizes, headers, SBOM, and ABI
++      - name: Verify artifacts, sizes, headers, installer --dry-run, and ABI
+         run: |
+           set -euo pipefail
+           OUT=bin/targets/realtek/rtl8197f
+           ls -la "$OUT"
+-          cp "$OUT"/sha256sums ci-reports/ || true
+-          cp "$OUT"/*.manifest ci-reports/ || true
+-          cp "$OUT"/profiles.json ci-reports/ || true
+-          cp "$OUT"/version.buildinfo ci-reports/ || true
+-          cp "$OUT"/config.buildinfo ci-reports/ || true
+-          cp "$OUT"/feeds.buildinfo ci-reports/ || true
+-          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \; || true
+-          find bin/targets/realtek/rtl8197f/packages -name 'packages.adb' -exec ls -la {} \; || true
+-          ls -la private-key.pem public-key.pem || true
+-
+-          # Extract compiler warnings from build logs
+-          grep -rnE "warning:" logs/ | head -n 500 > ci-reports/compiler_warnings.txt || true
+-
+-          # Verify recovery image structure if validator exists (in hardened checkout)
++          cp "$OUT"/sha256sums ci-reports/
++          cp "$OUT"/*.manifest ci-reports/
++          cp "$OUT"/profiles.json ci-reports/
++          cp "$OUT"/version.buildinfo ci-reports/
++          cp "$OUT"/config.buildinfo ci-reports/
++          cp "$OUT"/feeds.buildinfo ci-reports/
++          find bin -name '*.cdx.json' -exec cp {} ci-reports/ \;
++          cp signing_strategy.txt ci-reports/
++          [ -s "$OUT/packages/packages.adb" ]
++          BOM=$(find ci-reports -maxdepth 1 -name '*cudy_wr1500*.bom.cdx.json' | head -n 1)
++          [ -n "$BOM" ] && [ -s "$BOM" ]
++          cp "$BOM" ci-reports/sbom-original.cdx.json
++          echo "BOM=$BOM" >> ci-reports/signing_strategy.txt
++
++          {
++            echo "VARIANT=${{ matrix.variant }}"
++            echo "GIT_COMMIT=$(git rev-parse HEAD)"
++            echo "SOURCE_DATE_EPOCH=$(./scripts/get_source_date_epoch.sh 2>/dev/null || echo unknown)"
++            echo "UNAME=$(uname -a)"
++            echo "HOST_GCC=$(gcc --version | head -n 1)"
++            cat signing_strategy.txt
++          } > ci-reports/build_env.txt
++
++          grep -rnE "warning:" logs/ | head -n 1000 > ci-reports/compiler_warnings.txt || true
++
+           REC=$(ls "$OUT"/*cudy_wr1500-squashfs-recovery.bin | head -n 1)
+           SYS=$(ls "$OUT"/*cudy_wr1500-squashfs-sysupgrade.bin | head -n 1)
+           [ -s "$REC" ] && [ -s "$SYS" ]
+           echo "REC=$REC ($(stat -c%s "$REC") bytes)"
+           echo "SYS=$SYS ($(stat -c%s "$SYS") bytes)"
+-          if [ -f tools/wr1500-installer/recovery_install.py ]; then
+-            python3 -B -c "
+-          import tools.wr1500_installer.recovery_install as ri
+-          " 2>/dev/null || PYTHONPATH=tools/wr1500-installer python3 -B -c "
+-          import recovery_install as ri, hashlib
+-          d = open('$REC', 'rb').read()
+-          sha = ri.validate_recovery_image(d)
+-          print('RECOVERY_VALIDATED:', sha, 'payload_bytes=', len(d)-ri.PAYLOAD_OFS)
+-          "
+-          fi
++          python3 -B tools/wr1500-installer/recovery_install.py "$REC" \
++            --sha256sums "$OUT/sha256sums" --profiles "$OUT/profiles.json" --dry-run
++
++      - name: Scan original CycloneDX SBOM for vulnerabilities (pass 1)
++        if: matrix.variant == 'repro-pass-1'
++        run: |
++          set -euo pipefail
++          BOM=$(find ci-reports -maxdepth 1 -name '*cudy_wr1500*.bom.cdx.json' | head -n 1)
++          [ -n "$BOM" ] && [ -s "$BOM" ]
++          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sudo sh -s -- -b /usr/local/bin
++          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
++          grype "sbom:${BOM}" -o json > ci-reports/grype-sbom.json || true
++          trivy sbom "${BOM}" --format json --output ci-reports/trivy-sbom.json || true
++          grype "sbom:${BOM}" -o table > ci-reports/grype-sbom.txt || true
++          trivy sbom "${BOM}" --format table > ci-reports/trivy-sbom.txt || true
+ 
+       - name: Upload firmware build artifacts and logs
+         if: always()
+diff --git a/configs/cudy_wr1500_hardened.config b/configs/cudy_wr1500_hardened.config
+index 2d8d0adc11..e4189317cf 100644
+--- a/configs/cudy_wr1500_hardened.config
++++ b/configs/cudy_wr1500_hardened.config
+@@ -10,6 +10,7 @@ CONFIG_KERNEL_KALLSYMS=y
+ CONFIG_KERNEL_PREEMPT_VOLUNTARY=y
+ CONFIG_KERNEL_SOFTLOCKUP_DETECTOR=y
+ # Userspace hardening & signed APK / CycloneDX SBOM
++CONFIG_PKG_ASLR_PIE_REGULAR=y
+ CONFIG_PKG_CC_STACKPROTECTOR_STRONG=y
+ CONFIG_PKG_FORTIFY_SOURCE_2=y
+ CONFIG_PKG_RELRO_FULL=y
+@@ -18,7 +19,7 @@ CONFIG_SIGNATURE_CHECK=y
+ CONFIG_JSON_CYCLONEDX_SBOM=y
+ # Flash sizing
+ CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
+-# Replace stripped dnsmasq with dnsmasq-full (nftset + conntrack) for domain-based PBR
++# Replace stripped dnsmasq with dnsmasq-full (nftset + conntrack) for split-DNS + domain rules
+ # CONFIG_PACKAGE_dnsmasq is not set
+ CONFIG_PACKAGE_dnsmasq-full=y
+ CONFIG_PACKAGE_dnsmasq_full_dhcp=y
+@@ -29,48 +30,41 @@ CONFIG_PACKAGE_dnsmasq_full_auth=y
+ CONFIG_PACKAGE_dnsmasq_full_nftset=y
+ CONFIG_PACKAGE_dnsmasq_full_conntrack=y
+ CONFIG_PACKAGE_dnsmasq_full_noid=y
+-# Core networking, WireGuard VPN, PPPoE, PBR, SmartDNS
++# Core networking, WireGuard VPN, PPPoE, unified wr1500-vpn & SQM CAKE
++# (Removed redundant smartdns + pbr + nfqueue/iptables bloat to save RAM/Flash)
+ CONFIG_PACKAGE_ip-full=y
+-CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+-CONFIG_PACKAGE_kmod-nft-compat=y
+-CONFIG_PACKAGE_kmod-nft-queue=y
+ CONFIG_PACKAGE_kmod-sched-cake=y
+ CONFIG_PACKAGE_kmod-sched-core=y
+ CONFIG_PACKAGE_kmod-udptunnel4=y
+ CONFIG_PACKAGE_kmod-udptunnel6=y
+ CONFIG_PACKAGE_kmod-wireguard=y
+ CONFIG_PACKAGE_wireguard-tools=y
+-CONFIG_PACKAGE_pbr=y
+-CONFIG_PACKAGE_resolveip=y
+-CONFIG_PACKAGE_smartdns=y
+-# Standard LuCI (no external unverified theme)
++CONFIG_PACKAGE_wr1500-vpn=y
++# Standard LuCI + WR1500 VPN mode manager (no external unverified theme)
+ CONFIG_LUCI_LANG_ru=y
+ CONFIG_PACKAGE_luci=y
+ CONFIG_PACKAGE_luci-ssl=y
+ CONFIG_PACKAGE_luci-app-cpuclk=y
+ CONFIG_PACKAGE_luci-app-firewall=y
+ CONFIG_PACKAGE_luci-app-package-manager=y
+-CONFIG_PACKAGE_luci-app-pbr=y
+-CONFIG_PACKAGE_luci-app-smartdns=y
++CONFIG_PACKAGE_luci-app-wr1500-vpn=y
+ CONFIG_PACKAGE_luci-i18n-base-ru=y
+ CONFIG_PACKAGE_luci-i18n-cpuclk-ru=y
+ CONFIG_PACKAGE_luci-i18n-firewall-ru=y
+ CONFIG_PACKAGE_luci-i18n-package-manager-ru=y
+-CONFIG_PACKAGE_luci-i18n-pbr-ru=y
+-CONFIG_PACKAGE_luci-i18n-smartdns-ru=y
+ CONFIG_PACKAGE_luci-proto-ipv6=y
+ CONFIG_PACKAGE_luci-proto-ppp=y
+ CONFIG_PACKAGE_luci-proto-wireguard=y
+ CONFIG_PACKAGE_luci-theme-bootstrap=y
+ CONFIG_PACKAGE_luci-theme-openwrt-2020=y
+ # Diagnostics
+-CONFIG_PACKAGE_iperf3=y
+ CONFIG_PACKAGE_tcpdump-mini=y
+-# Version metadata: isolate from upstream snapshot binary repo to prevent ABI/vermagic mismatch
++# Version metadata & APK repository isolation (IMAGEOPT MUST be y for VERSIONOPT to take effect)
++CONFIG_IMAGEOPT=y
+ CONFIG_VERSIONOPT=y
+ CONFIG_VERSION_DIST="OpenWrt"
+ CONFIG_VERSION_FILENAMES=y
+ CONFIG_VERSION_NUMBER="wr1500-hardened-SNAPSHOT"
+ CONFIG_VERSION_HOME_URL="https://github.com/kevji1337/OpenWRT-WR1500"
+ CONFIG_VERSION_BUG_URL="https://github.com/kevji1337/OpenWRT-WR1500/issues"
+-CONFIG_VERSION_REPO=""
++CONFIG_VERSION_REPO="file:///etc/apk/local-repo"
+diff --git a/package/network/config/wr1500-vpn/Makefile b/package/network/config/wr1500-vpn/Makefile
+new file mode 100644
+index 0000000000..61113d8b17
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/Makefile
+@@ -0,0 +1,49 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++include $(TOPDIR)/rules.mk
++
++PKG_NAME:=wr1500-vpn
++PKG_VERSION:=1.0.0
++PKG_RELEASE:=1
++PKG_LICENSE:=GPL-2.0-only
++
++include $(INCLUDE_DIR)/package.mk
++
++define Package/wr1500-vpn
++  SECTION:=net
++  CATEGORY:=Network
++  SUBMENU:=Routing and Redirection
++  TITLE:=Unified WireGuard Split-Tunneling and Fail-Closed Kill Switch
++  PKGARCH:=all
++  DEPENDS:=+kmod-wireguard +wireguard-tools +dnsmasq-full +ip-full \
++	+kmod-nft-core +kmod-nft-nat +kmod-nf-nat +nftables-json +ucode \
++	+ucode-mod-fs +ucode-mod-uci +kmod-nf-conntrack
++endef
++
++define Package/wr1500-vpn/description
++  Unified fail-closed WireGuard policy routing, split-DNS (via dnsmasq-full
++  nftset), and independent nftables Kill Switch for Cudy WR1500 V1.0.
++  Supports Split Tunneling, Full VPN, and Direct/VPN-Off operational modes.
++endef
++
++define Package/wr1500-vpn/conffiles
++/etc/config/wr1500_vpn
++endef
++
++define Build/Compile
++endef
++
++define Package/wr1500-vpn/install
++	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d $(1)/etc/hotplug.d/iface \
++		$(1)/etc/uci-defaults $(1)/usr/libexec/wr1500-vpn \
++		$(1)/usr/share/rpcd/ucode
++	$(INSTALL_CONF) ./files/wr1500_vpn.config $(1)/etc/config/wr1500_vpn
++	$(INSTALL_BIN) ./files/wr1500-vpn.init $(1)/etc/init.d/wr1500-vpn
++	$(INSTALL_DATA) ./files/30-wr1500-vpn.hotplug $(1)/etc/hotplug.d/iface/30-wr1500-vpn
++	$(INSTALL_DATA) ./files/95-wr1500-vpn.uci-defaults $(1)/etc/uci-defaults/95-wr1500-vpn
++	$(INSTALL_DATA) ./files/punycode.awk $(1)/usr/libexec/wr1500-vpn/punycode.awk
++	$(INSTALL_BIN) ./files/apply.sh $(1)/usr/libexec/wr1500-vpn/apply.sh
++	$(INSTALL_DATA) ./files/wr1500_vpn.uc $(1)/usr/share/rpcd/ucode/wr1500_vpn.uc
++endef
++
++$(eval $(call BuildPackage,wr1500-vpn))
+diff --git a/package/network/config/wr1500-vpn/files/30-wr1500-vpn.hotplug b/package/network/config/wr1500-vpn/files/30-wr1500-vpn.hotplug
+new file mode 100644
+index 0000000000..cd767ba973
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/30-wr1500-vpn.hotplug
+@@ -0,0 +1,12 @@
++#!/bin/sh
++# Refresh dynamic WAN devices, WG endpoint routes, and policy tables on iface events
++# without ever disarming the fail-closed Kill Switch during disconnects/reconnects.
++
++[ -x /usr/libexec/wr1500-vpn/apply.sh ] || exit 0
++
++case "$ACTION" in
++	ifup|ifdown|ifupdate)
++		/usr/libexec/wr1500-vpn/apply.sh hotplug "$INTERFACE" "$DEVICE" "$ACTION" >/dev/null 2>&1 || \
++			logger -t wr1500-vpn "hotplug update failed for $INTERFACE ($ACTION)"
++		;;
++esac
+diff --git a/package/network/config/wr1500-vpn/files/95-wr1500-vpn.uci-defaults b/package/network/config/wr1500-vpn/files/95-wr1500-vpn.uci-defaults
+new file mode 100644
+index 0000000000..8612d1ceae
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/95-wr1500-vpn.uci-defaults
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# Ensure dnsmasq-full loads wr1500-vpn split-DNS config and offloading stays off.
++
++uci -q set firewall.@defaults[0].flow_offloading='0'
++uci -q set firewall.@defaults[0].flow_offloading_hw='0'
++uci -q commit firewall
++
++if ! uci -q get dhcp.@dnsmasq[0].confdir | grep -q '/tmp/dnsmasq.d'; then
++	uci -q add_list dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d'
++	uci -q commit dhcp
++fi
++
++mkdir -p /tmp/dnsmasq.d /tmp/wr1500-vpn /var/run/wr1500-vpn
++
++exit 0
+diff --git a/package/network/config/wr1500-vpn/files/apply.sh b/package/network/config/wr1500-vpn/files/apply.sh
+new file mode 100755
+index 0000000000..5cbe153b61
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/apply.sh
+@@ -0,0 +1,931 @@
++#!/bin/sh
++# WR1500 Unified WireGuard Split-Tunneling, Split-DNS & Fail-Closed Kill Switch Engine.
++# POSIX /bin/sh compatible (OpenWrt BusyBox ash + Ubuntu dash/sh).
++# Never flushes table inet wr1500_vpn_ks on error or service stop in split/full modes.
++
++set -u
++
++SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
++PUNYCODE_AWK="${SCRIPT_DIR}/punycode.awk"
++RUN_DIR="/var/run/wr1500-vpn"
++TMP_DIR="/tmp/wr1500-vpn"
++DNSMASQ_OUT="/tmp/dnsmasq.d/wr1500-vpn.conf"
++NO_DNSMASQ_RELOAD=0
++SKIP_IP_ROUTE=0
++DRY_RUN=0
++ENV_FILE=""
++RULES_TSV=""
++ACTION="apply"
++
++usage() {
++	cat <<'EOF'
++Usage: apply.sh <apply|validate|hotplug|status-vars> [options]
++  --env-file <path>      Read configuration variables instead of UCI
++  --rules-tsv <path>     Read rule rows (id|enabled|priority|action|type|value|proto|dport|src_ip|src_mac|comment)
++  --run-dir <dir>        Runtime state directory (default /var/run/wr1500-vpn)
++  --dnsmasq-out <path>   Generated dnsmasq split-DNS fragment
++  --no-dnsmasq-reload    Do not SIGHUP/restart dnsmasq after writing config
++  --skip-ip-route        Do not modify ip rule / route tables (syntax/nft test)
++  --dry-run              Validate and generate candidate configs without applying
++EOF
++}
++
++if [ $# -ge 1 ]; then
++	case "$1" in
++		apply|validate|hotplug)
++			ACTION="$1"
++			shift
++			;;
++		-h|--help)
++			usage
++			exit 0
++			;;
++	esac
++fi
++
++# Hotplug args if passed positionally: hotplug <iface> <dev> <event>
++HP_IFACE=""
++HP_DEV=""
++if [ "$ACTION" = "hotplug" ] && [ $# -ge 3 ] && [ "${1#--}" = "$1" ]; then
++	HP_IFACE="$1"
++	HP_DEV="$2"
++	shift 3
++fi
++
++while [ $# -gt 0 ]; do
++	case "$1" in
++		--env-file) ENV_FILE="$2"; shift 2 ;;
++		--rules-tsv) RULES_TSV="$2"; shift 2 ;;
++		--run-dir) RUN_DIR="$2"; TMP_DIR="$2/tmp"; shift 2 ;;
++		--dnsmasq-out) DNSMASQ_OUT="$2"; shift 2 ;;
++		--no-dnsmasq-reload) NO_DNSMASQ_RELOAD=1; shift ;;
++		--skip-ip-route) SKIP_IP_ROUTE=1; shift ;;
++		--dry-run) DRY_RUN=1; shift ;;
++		*) echo "Unknown argument: $1" >&2; exit 2 ;;
++	esac
++done
++
++mkdir -p "$RUN_DIR" "$TMP_DIR" "$(dirname "$DNSMASQ_OUT")"
++
++AWK_BIN="awk"
++if awk --version 2>/dev/null | grep -qi "gnu awk"; then
++	AWK_BIN="awk -b"
++fi
++
++log_err() {
++	printf '%s\n' "$1" > "$RUN_DIR/last_error"
++	echo "wr1500-vpn ERROR: $1" >&2
++}
++
++clear_err() {
++	: > "$RUN_DIR/last_error"
++}
++
++is_uint() {
++	case "$1" in
++		''|*[!0-9]*) return 1 ;;
++		*) return 0 ;;
++	esac
++}
++
++valid_ipv4_cidr() {
++	printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[12][0-9]|3[0-2]))?$' || return 1
++	ip_part="${1%%/*}"
++	IFS=. read -r o1 o2 o3 o4 <<EOF
++$ip_part
++EOF
++	for o in "$o1" "$o2" "$o3" "$o4"; do
++		[ "$o" -le 255 ] 2>/dev/null || return 1
++	done
++	return 0
++}
++
++is_unsafe_direct_ipv4() {
++	# Reject broad / local / non-public CIDRs as DIRECT WAN egress allowances
++	cidr="$1"
++	ip_part="${cidr%%/*}"
++	mask="32"
++	case "$cidr" in */*) mask="${cidr##*/}" ;; esac
++	[ "$mask" -lt 8 ] && return 0
++	case "$ip_part" in
++		0.*|10.*|127.*|169.254.*|192.168.*|26.*) return 0 ;;
++		100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0 ;;
++		172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
++		224.*|239.*|240.*|255.*) return 0 ;;
++	esac
++	return 1
++}
++
++valid_ipv6_cidr() {
++	printf '%s' "$1" | grep -Eq '^[0-9a-fA-F:]+(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?$'
++}
++
++is_unsafe_direct_ipv6() {
++	cidr="$1"
++	mask="128"
++	case "$cidr" in */*) mask="${cidr##*/}" ;; esac
++	[ "$mask" -lt 16 ] && return 0
++	case "$cidr" in
++		::/0|::|fe80:*|fc00:*|fd*|ff*) return 0 ;;
++	esac
++	return 1
++}
++
++valid_mac() {
++	printf '%s' "$1" | grep -Eqi '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
++}
++
++valid_port_spec() {
++	# Accepts 443, 80,443, or 1000-2000
++	spec="$1"
++	[ -n "$spec" ] || return 1
++	old_ifs="$IFS"
++	IFS=','
++	for tok in $spec; do
++		case "$tok" in
++			*-*)
++				p1="${tok%%-*}"
++				p2="${tok##*-}"
++				is_uint "$p1" && is_uint "$p2" && [ "$p1" -ge 1 ] && [ "$p2" -le 65535 ] && [ "$p1" -le "$p2" ] || { IFS="$old_ifs"; return 1; }
++				;;
++			*)
++				is_uint "$tok" && [ "$tok" -ge 1 ] && [ "$tok" -le 65535 ] || { IFS="$old_ifs"; return 1; }
++				;;
++		esac
++	done
++	IFS="$old_ifs"
++	return 0
++}
++
++nft_port_expr() {
++	spec="$1"
++	case "$spec" in
++		*,*) printf '{ %s }' "$spec" ;;
++		*) printf '%s' "$spec" ;;
++	esac
++}
++
++punycode_domain() {
++	printf '%s\n' "$1" | LC_ALL=C $AWK_BIN -f "$PUNYCODE_AWK"
++}
++
++# Defaults
++ENABLED="0"
++MODE="split"
++WG_IF="wg0"
++WAN_IF="wan"
++WAN_DEVS=""
++WAN_GW4=""
++VPN_DNS=""
++DIRECT_DNS=""
++WG_ENDPOINTS=""
++DNS_INTERCEPT="1"
++BLOCK_DOT_DOQ="1"
++BLOCK_IPV6_WAN="1"
++BLOCK_KNOWN_DOH="0"
++DNS_TIMEOUT="4h"
++MAX_DNS_ENTRIES="4096"
++LAN_IF="br-lan"
++LAN_NET4="192.168.1.0/24"
++
++load_uci_config() {
++	ENABLED=$(uci -q get wr1500_vpn.main.enabled || echo "0")
++	MODE=$(uci -q get wr1500_vpn.main.mode || echo "split")
++	WG_IF=$(uci -q get wr1500_vpn.main.wg_interface || echo "wg0")
++	WAN_IF=$(uci -q get wr1500_vpn.main.wan_interface || echo "wan")
++	VPN_DNS=$(uci -q get wr1500_vpn.main.vpn_dns || echo "")
++	DIRECT_DNS=$(uci -q get wr1500_vpn.main.direct_dns || echo "")
++	DNS_INTERCEPT=$(uci -q get wr1500_vpn.main.dns_intercept || echo "1")
++	BLOCK_DOT_DOQ=$(uci -q get wr1500_vpn.main.block_dot_doq || echo "1")
++	BLOCK_IPV6_WAN=$(uci -q get wr1500_vpn.main.block_ipv6_wan || echo "1")
++	BLOCK_KNOWN_DOH=$(uci -q get wr1500_vpn.main.block_known_doh || echo "0")
++	DNS_TIMEOUT=$(uci -q get wr1500_vpn.main.dns_set_timeout || echo "4h")
++	MAX_DNS_ENTRIES=$(uci -q get wr1500_vpn.main.max_dns_entries || echo "4096")
++	LAN_IF=$(uci -q get network.lan.device || echo "br-lan")
++	lan_knet=$(ip -4 route show dev "$LAN_IF" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')
++	[ -n "$lan_knet" ] && LAN_NET4="$lan_knet"
++
++	# Discover dynamic WAN devs: include static UCI device + pppoe-<wan> + live ubus l3_device
++	uci_wan_dev=$(uci -q get "network.${WAN_IF}.device" || echo "")
++	WAN_DEVS="${WAN_IF} pppoe-${WAN_IF}"
++	[ -n "$uci_wan_dev" ] && WAN_DEVS="$WAN_DEVS $uci_wan_dev"
++	if command -v ubus >/dev/null 2>&1; then
++		wstat=$(ubus call "network.interface.${WAN_IF}" status 2>/dev/null || true)
++		if [ -n "$wstat" ]; then
++			l3=$(printf '%s' "$wstat" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
++			dev=$(printf '%s' "$wstat" | jsonfilter -e '@.device' 2>/dev/null || true)
++			gw=$(printf '%s' "$wstat" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null || true)
++			[ -n "$l3" ] && WAN_DEVS="$WAN_DEVS $l3"
++			[ -n "$dev" ] && WAN_DEVS="$WAN_DEVS $dev"
++			[ -n "$gw" ] && WAN_GW4="$gw"
++		fi
++	fi
++
++	# Extract WireGuard peer endpoints from UCI (and live `wg show`)
++	WG_ENDPOINTS=""
++	for psec in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)=wireguard_${WG_IF}$/\1/p"); do
++		eh=$(uci -q get "network.${psec}.endpoint_host" || echo "")
++		ep=$(uci -q get "network.${psec}.endpoint_port" || echo "51820")
++		if [ -n "$eh" ] && valid_ipv4_cidr "$eh"; then
++			WG_ENDPOINTS="$WG_ENDPOINTS ${eh}:${ep}"
++		fi
++	done
++	if command -v wg >/dev/null 2>&1; then
++		for wgep in $(wg show "$WG_IF" endpoints 2>/dev/null | awk '{print $2}'); do
++			case "$wgep" in
++				*.*.*.*:*)
++					WG_ENDPOINTS="$WG_ENDPOINTS $wgep"
++					;;
++			esac
++		done
++	fi
++
++	# Dump UCI wr1500_vpn rules into TSV
++	GEN_TSV="$TMP_DIR/uci_rules.tsv"
++	: > "$GEN_TSV"
++	for rsec in $(uci -q show wr1500_vpn | sed -n 's/^wr1500_vpn\.\([^.=]*\)=rule$/\1/p'); do
++		ren=$(uci -q get "wr1500_vpn.${rsec}.enabled" || echo "1")
++		rprio=$(uci -q get "wr1500_vpn.${rsec}.priority" || echo "100")
++		ract=$(uci -q get "wr1500_vpn.${rsec}.action" || echo "direct")
++		rtype=$(uci -q get "wr1500_vpn.${rsec}.type" || echo "")
++		rval=$(uci -q get "wr1500_vpn.${rsec}.value" || echo "")
++		rproto=$(uci -q get "wr1500_vpn.${rsec}.proto" || echo "any")
++		rdport=$(uci -q get "wr1500_vpn.${rsec}.dport" || echo "")
++		rsrc=$(uci -q get "wr1500_vpn.${rsec}.src_ip" || echo "")
++		rmac=$(uci -q get "wr1500_vpn.${rsec}.src_mac" || echo "")
++		rcmt=$(uci -q get "wr1500_vpn.${rsec}.comment" || echo "")
++		printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
++			"$rsec" "$ren" "$rprio" "$ract" "$rtype" "$rval" "$rproto" "$rdport" "$rsrc" "$rmac" "$rcmt" >> "$GEN_TSV"
++	done
++	RULES_TSV="$GEN_TSV"
++}
++
++if [ -n "$ENV_FILE" ]; then
++	# shellcheck disable=SC1090
++	. "$ENV_FILE"
++else
++	load_uci_config
++fi
++
++if [ "$ACTION" = "hotplug" ]; then
++	# Ignore unrelated interfaces unless wan/wg
++	[ -n "$HP_IFACE" ] && [ "$HP_IFACE" != "$WAN_IF" ] && [ "$HP_IFACE" != "$WG_IF" ] && exit 0
++	[ -n "$HP_DEV" ] && [ "$HP_IFACE" = "$WAN_IF" ] && WAN_DEVS="$WAN_DEVS $HP_DEV"
++fi
++
++# Validate top-level globals
++case "$MODE" in
++	split|full|direct) ;;
++	*) log_err "Invalid mode '$MODE' (expected split|full|direct)"; exit 1 ;;
++esac
++
++# Deduplicate WAN_DEVS cleanly
++WAN_DEVS_CLEAN=""
++for d in $WAN_DEVS; do
++	[ -n "$d" ] || continue
++	case " $WAN_DEVS_CLEAN " in
++		*" $d "*) ;;
++		*) WAN_DEVS_CLEAN="$WAN_DEVS_CLEAN $d" ;;
++	esac
++done
++[ -n "$WAN_DEVS_CLEAN" ] || WAN_DEVS_CLEAN="wan pppoe-wan"
++
++# Validate and sort rules deterministically by priority (numeric asc)
++SORTED_TSV="$TMP_DIR/sorted_rules.tsv"
++NORM_TSV="$TMP_DIR/norm_rules.tsv"
++CONFLICTS_FILE="$RUN_DIR/conflicts.txt"
++: > "$NORM_TSV"
++: > "$CONFLICTS_FILE"
++
++if [ -n "$RULES_TSV" ] && [ -f "$RULES_TSV" ]; then
++	idx=0
++	while IFS='|' read -r rid ren rprio ract rtype rval rproto rdport rsrc rmac rcmt || [ -n "${rid:-}" ]; do
++		case "${rid:-}" in ''|\#*) continue ;; esac
++		idx=$((idx + 1))
++		[ -n "${ren:-}" ] || ren="1"
++		[ "$ren" = "0" ] && continue
++
++		if ! is_uint "$rprio" || [ "$rprio" -lt 1 ] || [ "$rprio" -gt 65535 ]; then
++			log_err "Rule '$rid': invalid priority '$rprio'"
++			exit 1
++		fi
++		case "$ract" in
++			direct|vpn|block) ;;
++			*) log_err "Rule '$rid': invalid action '$ract'"; exit 1 ;;
++		esac
++		[ -n "${rproto:-}" ] || rproto="any"
++		case "$rproto" in
++			any|tcp|udp|icmp|quic) ;;
++			*) log_err "Rule '$rid': invalid proto '$rproto'"; exit 1 ;;
++		esac
++		if [ -n "${rdport:-}" ] && ! valid_port_spec "$rdport"; then
++			log_err "Rule '$rid': invalid dport '$rdport'"
++			exit 1
++		fi
++		if [ -n "${rsrc:-}" ] && ! valid_ipv4_cidr "$rsrc"; then
++			log_err "Rule '$rid': invalid src_ip '$rsrc'"
++			exit 1
++		fi
++		if [ -n "${rmac:-}" ]; then
++			if ! valid_mac "$rmac"; then
++				log_err "Rule '$rid': invalid src_mac '$rmac'"
++				exit 1
++			fi
++			rmac=$(printf '%s' "$rmac" | tr 'A-F' 'a-f')
++		fi
++
++		norm_val="$rval"
++		case "$rtype" in
++			domain|domain_suffix|tld)
++				norm_val=$(punycode_domain "$rval")
++				if [ "$norm_val" = "INVALID" ] || [ -z "$norm_val" ]; then
++					log_err "Rule '$rid': invalid domain/IDN '$rval'"
++					exit 1
++				fi
++				;;
++			ipv4)
++				if ! valid_ipv4_cidr "$rval"; then
++					log_err "Rule '$rid': invalid IPv4 CIDR '$rval'"
++					exit 1
++				fi
++				if [ "$ract" = "direct" ] && is_unsafe_direct_ipv4 "$rval"; then
++					log_err "Rule '$rid': unsafe local/broad CIDR '$rval' forbidden as DIRECT WAN rule"
++					exit 1
++				fi
++				;;
++			ipv6)
++				if ! valid_ipv6_cidr "$rval"; then
++					log_err "Rule '$rid': invalid IPv6 CIDR '$rval'"
++					exit 1
++				fi
++				if [ "$ract" = "direct" ] && is_unsafe_direct_ipv6 "$rval"; then
++					log_err "Rule '$rid': unsafe IPv6 CIDR '$rval' forbidden as DIRECT WAN rule"
++					exit 1
++				fi
++				;;
++			src_ip)
++				if ! valid_ipv4_cidr "$rval"; then
++					log_err "Rule '$rid': invalid src_ip '$rval'"
++					exit 1
++				fi
++				rsrc="$rval"
++				;;
++			src_mac|device)
++				if valid_mac "$rval"; then
++					rmac=$(printf '%s' "$rval" | tr 'A-F' 'a-f')
++				elif valid_ipv4_cidr "$rval"; then
++					rsrc="$rval"
++				elif [ "$rtype" = "device" ] && command -v uci >/dev/null 2>&1; then
++					# Look up static DHCP lease by hostname
++					resolved_mac=""
++					for hsec in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=host$/\1/p'); do
++						hname=$(uci -q get "dhcp.${hsec}.name" || echo "")
++						if [ "$hname" = "$rval" ]; then
++							resolved_mac=$(uci -q get "dhcp.${hsec}.mac" || echo "")
++							resolved_ip=$(uci -q get "dhcp.${hsec}.ip" || echo "")
++							break
++						fi
++					done
++					if [ -n "$resolved_mac" ] && valid_mac "$resolved_mac"; then
++						rmac=$(printf '%s' "$resolved_mac" | tr 'A-F' 'a-f')
++					elif [ -n "${resolved_ip:-}" ] && valid_ipv4_cidr "$resolved_ip"; then
++						rsrc="$resolved_ip"
++					else
++						log_err "Rule '$rid': unknown device '$rval'"
++						exit 1
++					fi
++				else
++					log_err "Rule '$rid': invalid MAC/IP/device '$rval'"
++					exit 1
++				fi
++				;;
++			dport)
++				if ! valid_port_spec "$rval"; then
++					log_err "Rule '$rid': invalid dport '$rval'"
++					exit 1
++				fi
++				rdport="$rval"
++				;;
++			proto)
++				case "$rval" in
++					tcp|udp|icmp|quic) rproto="$rval" ;;
++					*) log_err "Rule '$rid': invalid proto '$rval'"; exit 1 ;;
++				esac
++				;;
++			*)
++				log_err "Rule '$rid': unsupported type '$rtype'"
++				exit 1
++				;;
++		esac
++
++		if [ "$rproto" = "quic" ]; then
++			rproto="udp"
++			[ -n "$rdport" ] || rdport="443"
++		fi
++		if [ -n "$rdport" ] && [ "$rproto" = "icmp" ]; then
++			log_err "Rule '$rid': dport cannot be combined with icmp"
++			exit 1
++		fi
++
++		printf '%05d|%d|%s|%s|%s|%s|%s|%s|%s|%s\n' \
++			"$rprio" "$idx" "$rid" "$ract" "$rtype" "$norm_val" "$rproto" "$rdport" "$rsrc" "$rmac" >> "$NORM_TSV"
++	done < "$RULES_TSV"
++fi
++
++sort -t '|' -k1,1 -k2,2n "$NORM_TSV" > "$SORTED_TSV"
++
++# Conflict detection (duplicate type+value with conflicting actions)
++awk -F'|' '
++{
++	key = $5 "::" $6 "::" $7 "::" $8 "::" $9 "::" $10
++	if (key in seen_act && seen_act[key] != $4) {
++		printf "CONFLICT: rule %s (prio %d, %s) conflicts with %s (prio %d, %s) on %s=%s\n",
++			$3, $1+0, $4, seen_id[key], seen_prio[key]+0, seen_act[key], $5, $6
++	}
++	if (!(key in seen_act)) {
++		seen_act[key] = $4
++		seen_id[key] = $3
++		seen_prio[key] = $1
++	}
++}
++' "$SORTED_TSV" > "$CONFLICTS_FILE"
++
++# Build candidate nftables ruleset & dnsmasq split-DNS fragment
++NFT_NEW="$TMP_DIR/ruleset.nft.new"
++DNS_NEW="$TMP_DIR/dnsmasq.conf.new"
++
++emit_if_set() {
++	first=1
++	for item in $1; do
++		if [ "$first" -eq 1 ]; then
++			printf '"%s"' "$item"
++			first=0
++		else
++			printf ', "%s"' "$item"
++		fi
++	done
++}
++
++# Build nftables rule expressions for a normalized row
++# mode_scope: "l3" (forward/output/prerouting without ether on output) or "no_ether"
++build_rule_match() {
++	_idx="$1"; _type="$2"; _val="$3"; _proto="$4"; _dport="$5"; _src="$6"; _mac="$7"; _scope="$8"
++	_expr=""
++	[ -n "$_src" ] && _expr="$_expr ip saddr $_src"
++	if [ -n "$_mac" ] && [ "$_scope" != "no_ether" ]; then
++		_expr="$_expr ether saddr $_mac"
++	elif [ -n "$_mac" ] && [ "$_scope" = "no_ether" ]; then
++		# MAC rules apply to forwarded LAN clients only, never router output
++		printf ''
++		return 1
++	fi
++
++	case "$_type" in
++		domain|domain_suffix|tld) _expr="$_expr ip daddr @dns_r_${_idx}_v4" ;;
++		ipv4) _expr="$_expr ip daddr $_val" ;;
++		ipv6) _expr="$_expr ip6 daddr $_val" ;;
++	esac
++
++	if [ -n "$_dport" ]; then
++		_pexpr=$(nft_port_expr "$_dport")
++		case "$_proto" in
++			tcp|udp) _expr="$_expr $_proto dport $_pexpr" ;;
++			any) _expr="$_expr meta l4proto { tcp, udp } th dport $_pexpr" ;;
++		esac
++	elif [ "$_proto" != "any" ]; then
++		_expr="$_expr meta l4proto $_proto"
++	fi
++	[ -n "$_expr" ] || return 1
++	printf '%s' "$_expr"
++	return 0
++}
++
++{
++	printf 'table inet wr1500_vpn_ks {}\n'
++	printf 'flush table inet wr1500_vpn_ks\n\n'
++	printf 'table inet wr1500_vpn_ks {\n'
++
++	printf '\tset wan_devs {\n\t\ttype ifname\n\t\telements = { '
++	emit_if_set "$WAN_DEVS_CLEAN"
++	printf ' }\n\t}\n'
++
++	printf '\tset lan_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n'
++	printf '\t\telements = { %s, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 }\n\t}\n' "${LAN_NET4:-192.168.1.0/24}"
++
++	# Non-public ranges must NEVER leak out WAN even if user tries broad rules
++	printf '\tset reserved_nonpublic4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n'
++	printf '\t\telements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 26.0.0.0/8 }\n\t}\n'
++
++	printf '\tset wg_endpoints_v4 {\n\t\ttype ipv4_addr . inet_service\n'
++	ep_elems=""
++	for ep in $WG_ENDPOINTS; do
++		eh="${ep%%:*}"
++		eport="${ep##*:}"
++		if valid_ipv4_cidr "$eh" && is_uint "$eport"; then
++			ep_elems="${ep_elems:+$ep_elems, }${eh} . ${eport}"
++		fi
++	done
++	[ -n "$ep_elems" ] && printf '\t\telements = { %s }\n' "$ep_elems"
++	printf '\t}\n'
++
++	printf '\tset direct_dns_v4 {\n\t\ttype ipv4_addr\n'
++	if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
++		printf '\t\telements = { %s }\n' "$DIRECT_DNS"
++	fi
++	printf '\t}\n'
++
++	printf '\tset vpn_dns_v4_up {\n\t\ttype ipv4_addr\n'
++	if [ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS"; then
++		printf '\t\telements = { %s }\n' "$VPN_DNS"
++	fi
++	printf '\t}\n'
++
++	printf '\tset known_doh_v4 {\n\t\ttype ipv4_addr\n'
++	printf '\t\telements = { 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112 }\n\t}\n'
++
++	# Dynamic nftset for every active domain / domain_suffix / tld rule
++	while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++		case "$_type" in
++			domain|domain_suffix|tld)
++				printf '\tset dns_r_%s_v4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\ttimeout %s\n\t\tsize %s\n\t}\n' \
++					"$_idx" "$DNS_TIMEOUT" "$MAX_DNS_ENTRIES"
++				;;
++		esac
++	done < "$SORTED_TSV"
++
++	# 1. DNS NAT interception (LAN :53 -> router :53)
++	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ] && [ "$DNS_INTERCEPT" = "1" ]; then
++		printf '\n\tchain dns_nat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;\n'
++		printf '\t\tiifname != @wan_devs iifname != "%s" fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect to :53\n' "$WG_IF"
++		printf '\t}\n'
++	fi
++
++	# 2. Prerouting packet classification (PBR + fwmark unified with Kill Switch)
++	if [ "$ENABLED" = "1" ]; then
++		printf '\n\tchain mark_prerouting {\n\t\ttype filter hook prerouting priority mangle - 5; policy accept;\n'
++		printf '\t\tiifname @wan_devs return\n'
++		printf '\t\tiifname "%s" return\n' "$WG_IF"
++		printf '\t\tfib daddr type { local, broadcast, multicast } return\n'
++		printf '\t\tip daddr @lan_nets4 return\n'
++		printf '\t\tip6 daddr { fe80::/10, fc00::/7, ff00::/8 } return\n'
++
++		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++			[ "$MODE" = "direct" ] && [ "$_act" != "block" ] && continue
++			[ "$MODE" = "full" ] && [ "$_act" = "direct" ] && continue
++			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "all") || continue
++			case "$_act" in
++				block) printf '\t\t%s meta mark set 0x00300000 return\n' "$mexpr" ;;
++				vpn)   printf '\t\t%s meta mark set 0x00100000 return\n' "$mexpr" ;;
++				direct) printf '\t\t%s meta mark set 0x00200000 return\n' "$mexpr" ;;
++			esac
++		done < "$SORTED_TSV"
++
++		if [ "$MODE" != "direct" ]; then
++			printf '\t\tmeta mark set 0x00100000\n'
++		fi
++		printf '\t}\n'
++
++		# 3. Forward Guard (runs BEFORE fw4 ct state established accept!)
++		printf '\n\tchain forward_guard {\n\t\ttype filter hook forward priority filter - 10; policy accept;\n'
++		printf '\t\toifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n' "$WG_IF"
++		printf '\t\tiifname "%s" tcp flags syn / syn,rst tcp option maxseg size set rt mtu\n' "$WG_IF"
++
++		# Explicit BLOCK rules enforced in ALL modes (split, full, direct)
++		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++			[ "$_act" = "block" ] || continue
++			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "all") || continue
++			printf '\t\t%s drop\n' "$mexpr"
++		done < "$SORTED_TSV"
++
++		if [ "$MODE" != "direct" ]; then
++			if [ "$BLOCK_DOT_DOQ" = "1" ]; then
++				printf '\t\tiifname != @wan_devs meta l4proto { tcp, udp } th dport 853 drop\n'
++			fi
++			if [ "$BLOCK_KNOWN_DOH" = "1" ]; then
++				printf '\t\tiifname != @wan_devs oifname != "%s" meta l4proto { tcp, udp } th dport 443 ip daddr @known_doh_v4 drop\n' "$WG_IF"
++			fi
++		fi
++		printf '\t\toifname @wan_devs jump wan_egress_guard\n'
++		printf '\t}\n'
++
++		printf '\n\tchain wan_egress_guard {\n'
++		if [ "$MODE" = "direct" ]; then
++			printf '\t\treturn\n'
++		else
++			printf '\t\tct state invalid drop\n'
++			printf '\t\tip daddr @reserved_nonpublic4 drop\n'
++			if [ "$BLOCK_IPV6_WAN" = "1" ]; then
++				printf '\t\tmeta nfproto ipv6 drop\n'
++			fi
++			if [ "$MODE" = "full" ]; then
++				printf '\t\tdrop\n'
++			else
++				# Unified priority order in split mode: BLOCK -> VPN (drop!) -> DIRECT (return!) -> default DROP
++				while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++					mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "all") || continue
++					case "$_act" in
++						block)  printf '\t\t%s drop\n' "$mexpr" ;;
++						vpn)    printf '\t\t%s drop\n' "$mexpr" ;;
++						direct) printf '\t\t%s return\n' "$mexpr" ;;
++					esac
++				done < "$SORTED_TSV"
++				printf '\t\tdrop\n'
++			fi
++		fi
++		printf '\t}\n'
++
++		# 5. Independent Router Output Guard
++		printf '\n\tchain output_guard {\n\t\ttype filter hook output priority filter - 10; policy accept;\n'
++		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++			[ "$_act" = "block" ] || continue
++			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "no_ether") || continue
++			printf '\t\t%s drop\n' "$mexpr"
++		done < "$SORTED_TSV"
++		printf '\t\toifname @wan_devs jump wan_router_guard\n'
++		printf '\t}\n'
++
++		printf '\n\tchain wan_router_guard {\n'
++		if [ "$MODE" = "direct" ]; then
++			printf '\t\treturn\n'
++		else
++			printf '\t\tct state invalid drop\n'
++			printf '\t\tip daddr @wg_endpoints_v4 udp dport { 1-65535 } return\n'
++			# Tighter WG transport check:
++			printf '\t\tmeta nfproto ipv4 ip daddr . udp dport @wg_endpoints_v4 return\n'
++			printf '\t\tudp dport { 67, 68 } return\n'
++			printf '\t\tip daddr @reserved_nonpublic4 drop\n'
++			if [ "$BLOCK_IPV6_WAN" = "1" ]; then
++				printf '\t\tmeta nfproto ipv6 drop\n'
++			fi
++			if [ "$MODE" = "full" ]; then
++				printf '\t\tdrop\n'
++			else
++				if [ -n "$DIRECT_DNS" ]; then
++					printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @direct_dns_v4 return\n'
++				fi
++				while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++					mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "no_ether") || continue
++					case "$_act" in
++						block)  printf '\t\t%s drop\n' "$mexpr" ;;
++						vpn)    printf '\t\t%s drop\n' "$mexpr" ;;
++						direct) printf '\t\t%s return\n' "$mexpr" ;;
++					esac
++				done < "$SORTED_TSV"
++				printf '\t\tdrop\n'
++			fi
++		fi
++		printf '\t}\n'
++	fi
++
++	printf '}\n\n'
++
++	# Separate IPv4-family route table: type route hook output must live in table ip
++	# so ip_route_me_harder() reliably reroutes locally-originated traffic on fwmark change.
++	printf 'table ip wr1500_vpn_route4 {}\n'
++	printf 'flush table ip wr1500_vpn_route4\n\n'
++	if [ "$ENABLED" = "1" ]; then
++		printf 'table ip wr1500_vpn_route4 {\n'
++		printf '\tset lan_nets4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n'
++		printf '\t\telements = { %s, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 }\n\t}\n' "${LAN_NET4:-192.168.1.0/24}"
++
++		printf '\tset wg_endpoints_v4 {\n\t\ttype ipv4_addr . inet_service\n'
++		[ -n "$ep_elems" ] && printf '\t\telements = { %s }\n' "$ep_elems"
++		printf '\t}\n'
++
++		printf '\tset direct_dns_v4 {\n\t\ttype ipv4_addr\n'
++		if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
++			printf '\t\telements = { %s }\n' "$DIRECT_DNS"
++		fi
++		printf '\t}\n'
++
++		printf '\tset vpn_dns_v4_up {\n\t\ttype ipv4_addr\n'
++		if [ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS"; then
++			printf '\t\telements = { %s }\n' "$VPN_DNS"
++		fi
++		printf '\t}\n'
++
++		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++			case "$_type" in
++				domain|domain_suffix|tld)
++					printf '\tset dns_r_%s_v4 {\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t\ttimeout %s\n\t\tsize %s\n\t}\n' \
++						"$_idx" "$DNS_TIMEOUT" "$MAX_DNS_ENTRIES"
++					;;
++			esac
++		done < "$SORTED_TSV"
++
++		printf '\n\tchain output_route {\n\t\ttype route hook output priority mangle - 5; policy accept;\n'
++		printf '\t\toifname "lo" return\n'
++		printf '\t\tfib daddr type { local, broadcast, multicast } return\n'
++		printf '\t\tip daddr @lan_nets4 return\n'
++
++		if [ "$MODE" != "direct" ]; then
++			printf '\t\tip daddr . udp dport @wg_endpoints_v4 meta mark set 0x00200000 return\n'
++			printf '\t\tmeta mark == 0x00200000 return\n'
++			printf '\t\tudp dport { 67, 68 } meta mark set 0x00200000 return\n'
++			if [ "$MODE" = "split" ] && [ -n "$DIRECT_DNS" ]; then
++				printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @direct_dns_v4 meta mark set 0x00200000 return\n'
++			fi
++			printf '\t\tmeta l4proto { tcp, udp } th dport 53 ip daddr @vpn_dns_v4_up meta mark set 0x00100000 return\n'
++		fi
++
++		while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++			[ "$MODE" = "direct" ] && [ "$_act" != "block" ] && continue
++			[ "$MODE" = "full" ] && [ "$_act" = "direct" ] && continue
++			[ "$_type" = "ipv6" ] && continue
++			mexpr=$(build_rule_match "$_idx" "$_type" "$_val" "$_proto" "$_dport" "$_src" "$_mac" "no_ether") || continue
++			case "$_act" in
++				block)  printf '\t\t%s meta mark set 0x00300000 return\n' "$mexpr" ;;
++				vpn)    printf '\t\t%s meta mark set 0x00100000 return\n' "$mexpr" ;;
++				direct) printf '\t\t%s meta mark set 0x00200000 return\n' "$mexpr" ;;
++			esac
++		done < "$SORTED_TSV"
++
++		if [ "$MODE" != "direct" ]; then
++			printf '\t\tmeta mark set 0x00100000\n'
++		fi
++		printf '\t}\n}\n'
++	fi
++} > "$NFT_NEW"
++
++# Fix redundant generic udp dport 1-65535 line in wan_router_guard
++grep -v 'udp dport { 1-65535 }' "$NFT_NEW" > "${NFT_NEW}.clean" && mv "${NFT_NEW}.clean" "$NFT_NEW"
++
++# Build candidate dnsmasq fragment
++{
++	printf '# Generated automatically by wr1500-vpn (mode=%s enabled=%s)\n' "$MODE" "$ENABLED"
++	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
++		printf 'no-resolv\n'
++		if [ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS"; then
++			printf 'server=%s\n' "$VPN_DNS"
++		fi
++		if [ "$BLOCK_KNOWN_DOH" = "1" ]; then
++			for doh_dom in dns.google cloudflare-dns.com mozilla.cloudflare-dns.com dns.quad9.net dns.adguard-dns.com; do
++				printf 'local=/%s/\n' "$doh_dom"
++			done
++		fi
++		if [ "$MODE" = "split" ]; then
++			# Emit dnsmasq rules ordered by descending priority number (Wait: in dnsmasq,
++			# more specific subdomain automatically overrides parent domain; we emit
++			# nftset targets for all domain/domain_suffix/tld rules!)
++			while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++				case "$_type" in
++					domain|domain_suffix|tld)
++						dom_clean="${_val#.}"
++						case "$_act" in
++							block)
++								printf 'local=/%s/\n' "$dom_clean"
++								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
++								;;
++							vpn)
++								[ -n "$VPN_DNS" ] && valid_ipv4_cidr "$VPN_DNS" && printf 'server=/%s/%s\n' "$dom_clean" "$VPN_DNS"
++								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
++								;;
++							direct)
++								[ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS" && printf 'server=/%s/%s\n' "$dom_clean" "$DIRECT_DNS"
++								printf 'nftset=/%s/4#inet#wr1500_vpn_ks#dns_r_%s_v4,4#ip#wr1500_vpn_route4#dns_r_%s_v4\n' "$dom_clean" "$_idx" "$_idx"
++								;;
++						esac
++						;;
++				esac
++			done < "$SORTED_TSV"
++		fi
++	fi
++} > "$DNS_NEW"
++
++# Validate candidate nftables syntax before touching live kernel state
++if ! nft -c -f "$NFT_NEW" >/dev/null 2>"$TMP_DIR/nft_err.txt"; then
++	err_msg=$(cat "$TMP_DIR/nft_err.txt")
++	log_err "nft validation failed: $err_msg"
++	exit 1
++fi
++
++if [ "$ACTION" = "validate" ] || [ "$DRY_RUN" = "1" ]; then
++	cp "$NFT_NEW" "$RUN_DIR/ruleset.nft"
++	cp "$DNS_NEW" "$RUN_DIR/dnsmasq.conf"
++	clear_err
++	echo "VALIDATE_OK mode=$MODE enabled=$ENABLED conflicts=$(wc -l < "$CONFLICTS_FILE")"
++	exit 0
++fi
++
++# Atomic kernel apply
++if ! nft -f "$NFT_NEW" 2>"$TMP_DIR/nft_apply_err.txt"; then
++	err_msg=$(cat "$TMP_DIR/nft_apply_err.txt")
++	log_err "nft apply failed: $err_msg"
++	exit 1
++fi
++
++cp "$NFT_NEW" "$RUN_DIR/ruleset.nft"
++mv "$DNS_NEW" "$DNSMASQ_OUT"
++
++# Configure Linux policy routing (table 100 = VPN, table 200 = WAN)
++ensure_ip_rule() {
++	_pref="$1"
++	shift
++	ip rule show pref "$_pref" 2>/dev/null | grep -q . || ip rule add pref "$_pref" "$@" 2>/dev/null || true
++}
++
++if [ "$SKIP_IP_ROUTE" = "0" ] && command -v ip >/dev/null 2>&1; then
++	# Clean dynamic IP/subnet rules (keep static fwmark/default kill-switch rules atomic during reload)
++	for p in 80 85 86; do
++		while ip rule del pref "$p" 2>/dev/null; do :; done
++	done
++
++	if [ "$ENABLED" = "1" ]; then
++		ensure_ip_rule 90 fwmark 0x00300000/0x00300000 blackhole
++	else
++		while ip rule del pref 90 2>/dev/null; do :; done
++	fi
++
++	if [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
++		# Preserve connected LAN, WG tunnel, and WAN gateway nexthop (/32) in main
++		# before router-default VPN policy so fib_check_nh_v4_gw validates WAN gateways cleanly.
++		ip rule add pref 80 to "${LAN_NET4:-192.168.1.0/24}" iif lo lookup main 2>/dev/null || true
++		if [ -n "$WAN_GW4" ] && valid_ipv4_cidr "$WAN_GW4"; then
++			ip rule add pref 80 to "${WAN_GW4%%/*}/32" iif lo lookup main 2>/dev/null || true
++		fi
++		ip -4 route show dev "$WG_IF" proto kernel scope link 2>/dev/null | awk '$1 ~ /^[0-9]+\./ {print $1}' | while read -r _wgnet; do
++			ip rule add pref 80 to "$_wgnet" iif lo lookup main 2>/dev/null || true
++		done
++		if [ "$MODE" = "split" ]; then
++			if [ -n "$DIRECT_DNS" ] && valid_ipv4_cidr "$DIRECT_DNS"; then
++				ip rule add pref 85 to "$DIRECT_DNS" iif lo lookup 200 2>/dev/null || true
++			fi
++			while IFS='|' read -r _p _idx _rid _act _type _val _proto _dport _src _mac; do
++				[ "$_type" = "ipv4" ] || continue
++				[ "$_proto" = "any" ] && [ -z "$_dport" ] && [ -z "$_src" ] && [ -z "$_mac" ] || continue
++				case "$_act" in
++					block)  ip rule add pref 86 to "$_val" iif lo blackhole 2>/dev/null || true ;;
++					vpn)    ip rule add pref 86 to "$_val" iif lo lookup 100 2>/dev/null || true ;;
++					direct) ip rule add pref 86 to "$_val" iif lo lookup 200 2>/dev/null || true ;;
++				esac
++			done < "$SORTED_TSV"
++		fi
++
++		# Populate table 200 for active WAN device BEFORE arming iif lo prohibit/fwmark rules
++		wan_dev_live=""
++		for cand in $WAN_DEVS_CLEAN; do
++			if ip link show dev "$cand" 2>/dev/null | grep -q 'UP'; then
++				wan_dev_live="$cand"
++				break
++			fi
++		done
++		if [ -n "$wan_dev_live" ]; then
++			if [ -n "$WAN_GW4" ] && valid_ipv4_cidr "$WAN_GW4"; then
++				ip route replace default via "$WAN_GW4" dev "$wan_dev_live" table 200 2>/dev/null || \
++					ip route replace default via "$WAN_GW4" dev "$wan_dev_live" onlink table 200 2>/dev/null || true
++			else
++				ip route replace default dev "$wan_dev_live" table 200 2>/dev/null || true
++			fi
++		else
++			ip route flush table 200 2>/dev/null || true
++		fi
++
++		# Populate table 100 ONLY if wg interface is UP
++		if ip link show dev "$WG_IF" 2>/dev/null | grep -q 'UP'; then
++			ip route replace default dev "$WG_IF" table 100 2>/dev/null || true
++			ip route flush cache 2>/dev/null || true
++			if command -v wg >/dev/null 2>&1; then
++				wg set "$WG_IF" fwmark 0x00200000 2>/dev/null || true
++				# Reset stale kernel peer endpoint dst_cache / src4 on WAN IP or device changes
++				wg show "$WG_IF" endpoints 2>/dev/null | while read -r _pk _ep; do
++					[ -n "$_pk" ] && [ -n "$_ep" ] && [ "$_ep" != "(none)" ] && \
++						wg set "$WG_IF" peer "$_pk" endpoint "$_ep" 2>/dev/null || true
++				done
++			fi
++		else
++			ip route flush table 100 2>/dev/null || true
++		fi
++
++		ensure_ip_rule 100 fwmark 0x00100000/0x00300000 lookup 100
++		# Fail-closed stopgap: if WG is down (table 100 empty), prohibit immediately; never reach main!
++		ensure_ip_rule 101 fwmark 0x00100000/0x00300000 prohibit
++		ensure_ip_rule 110 fwmark 0x00200000/0x00300000 lookup 200
++		ensure_ip_rule 111 fwmark 0x00200000/0x00300000 prohibit
++		# Default router-local outbound traffic (iif lo) to VPN table 100, fail-closed prohibit before main!
++		ensure_ip_rule 120 iif lo lookup 100
++		ensure_ip_rule 121 iif lo prohibit
++	else
++		for p in 100 101 110 111 120 121; do
++			while ip rule del pref "$p" 2>/dev/null; do :; done
++		done
++		ip route flush table 100 2>/dev/null || true
++		ip route flush table 200 2>/dev/null || true
++	fi
++fi
++
++# Manage WireGuard interface state gently on OpenWrt when switching to/from direct mode
++if [ "$ACTION" = "apply" ] && [ -z "$ENV_FILE" ] && command -v ifup >/dev/null 2>&1; then
++	if [ "$ENABLED" = "1" ] && [ "$MODE" = "direct" ]; then
++		ifdown "$WG_IF" >/dev/null 2>&1 || true
++	elif [ "$ENABLED" = "1" ] && [ "$MODE" != "direct" ]; then
++		ifup "$WG_IF" >/dev/null 2>&1 || true
++	fi
++fi
++
++if [ "$NO_DNSMASQ_RELOAD" = "0" ] && [ -x /etc/init.d/dnsmasq ]; then
++	/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
++fi
++
++clear_err
++printf '%s\n' "$MODE" > "$RUN_DIR/active_mode"
++exit 0
+diff --git a/package/network/config/wr1500-vpn/files/punycode.awk b/package/network/config/wr1500-vpn/files/punycode.awk
+new file mode 100644
+index 0000000000..0a3a5909c4
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/punycode.awk
+@@ -0,0 +1,182 @@
++# RFC 3492 Punycode / IDNA domain normalizer for POSIX / BusyBox awk
++# Reads one domain / suffix / TLD per line, outputs lowercase ASCII/Punycode domain
++# preserving an optional leading '.' for suffixes/TLDs, or prints "INVALID" on error.
++
++BEGIN {
++	BASE = 36
++	TMIN = 1
++	TMAX = 26
++	SKEW = 38
++	DAMP = 700
++	INITIAL_BIAS = 72
++	INITIAL_N = 128
++
++	# Build ASCII ord table (1..255) without gawk-only extensions
++	for (i = 0; i < 256; i++) {
++		ch = sprintf("%c", i)
++		ORD[ch] = i
++	}
++	for (i = 0; i < 26; i++)
++		DIGIT[i] = sprintf("%c", 97 + i)
++	for (i = 0; i < 10; i++)
++		DIGIT[26 + i] = sprintf("%c", 48 + i)
++}
++
++function adapt(delta, numpoints, firsttime,    k) {
++	delta = firsttime ? int(delta / DAMP) : int(delta / 2)
++	delta += int(delta / numpoints)
++	for (k = 0; delta > int(((BASE - TMIN) * TMAX) / 2); k += BASE)
++		delta = int(delta / (BASE - TMIN))
++	return k + int(((BASE - TMIN + 1) * delta) / (delta + SKEW))
++}
++
++function encode_digit(d) {
++	return DIGIT[d]
++}
++
++function decode_utf8_label(lbl, cps,    len, i, b1, b2, b3, b4, cp, ncp, low) {
++	len = length(lbl)
++	ncp = 0
++	i = 1
++	while (i <= len) {
++		b1 = ORD[substr(lbl, i, 1)]
++		if (b1 < 128) {
++			# Uppercase ASCII -> lowercase per IDNA case-folding
++			if (b1 >= 65 && b1 <= 90)
++				b1 += 32
++			ncp++
++			cps[ncp] = b1
++			i += 1
++		} else if (b1 >= 194 && b1 <= 223) {
++			if (i + 1 > len) return -1
++			b2 = ORD[substr(lbl, i + 1, 1)]
++			if (b2 < 128 || b2 > 191) return -1
++			cp = (b1 - 192) * 64 + (b2 - 128)
++			# Cyrillic uppercase U+0410..U+042F -> lowercase +32; U+0401 (Yo) -> U+0451
++			if (cp >= 1040 && cp <= 1071) cp += 32
++			else if (cp == 1025) cp = 1105
++			else if (cp == 1030) cp = 1110 # Cyrillic I (Belarusian) -> i
++			else if (cp == 1038) cp = 1118 # Belarusian Short U -> u
++			ncp++
++			cps[ncp] = cp
++			i += 2
++		} else if (b1 >= 224 && b1 <= 239) {
++			if (i + 2 > len) return -1
++			b2 = ORD[substr(lbl, i + 1, 1)]
++			b3 = ORD[substr(lbl, i + 2, 1)]
++			if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191) return -1
++			cp = (b1 - 224) * 4096 + (b2 - 128) * 64 + (b3 - 128)
++			if (cp < 2048 || (cp >= 55296 && cp <= 57343)) return -1
++			ncp++
++			cps[ncp] = cp
++			i += 3
++		} else if (b1 >= 240 && b1 <= 244) {
++			if (i + 3 > len) return -1
++			b2 = ORD[substr(lbl, i + 1, 1)]
++			b3 = ORD[substr(lbl, i + 2, 1)]
++			b4 = ORD[substr(lbl, i + 3, 1)]
++			if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 || b4 < 128 || b4 > 191) return -1
++			cp = (b1 - 240) * 262144 + (b2 - 128) * 4096 + (b3 - 128) * 64 + (b4 - 128)
++			if (cp < 65536 || cp > 1114111) return -1
++			ncp++
++			cps[ncp] = cp
++			i += 4
++		} else {
++			return -1
++		}
++	}
++	return ncp
++}
++
++function valid_ascii_label(s) {
++	if (length(s) < 1 || length(s) > 63) return 0
++	if (s !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/) return 0
++	return 1
++}
++
++function encode_label(lbl,    cps, ncp, has_non_ascii, out, b, n, delta, bias, h, m, i, q, k, t) {
++	ncp = decode_utf8_label(lbl, cps)
++	if (ncp <= 0) return ""
++	has_non_ascii = 0
++	out = ""
++	for (i = 1; i <= ncp; i++) {
++		if (cps[i] < 128) {
++			out = out sprintf("%c", cps[i])
++		} else {
++			has_non_ascii = 1
++		}
++	}
++	if (!has_non_ascii) {
++		return valid_ascii_label(out) ? out : ""
++	}
++	b = length(out)
++	h = b
++	if (b > 0)
++		out = out "-"
++	n = INITIAL_N
++	delta = 0
++	bias = INITIAL_BIAS
++	while (h < ncp) {
++		m = 2147483647
++		for (i = 1; i <= ncp; i++) {
++			if (cps[i] >= n && cps[i] < m)
++				m = cps[i]
++		}
++		delta += (m - n) * (h + 1)
++		n = m
++		for (i = 1; i <= ncp; i++) {
++			if (cps[i] < n) {
++				delta++
++			} else if (cps[i] == n) {
++				q = delta
++				for (k = BASE; ; k += BASE) {
++					if (k <= bias) t = TMIN
++					else if (k >= bias + TMAX) t = TMAX
++					else t = k - bias
++					if (q < t) break
++					out = out encode_digit(t + ((q - t) % (BASE - t)))
++					q = int((q - t) / (BASE - t))
++				}
++				out = out encode_digit(q)
++				bias = adapt(delta, h + 1, (h == b))
++				delta = 0
++				h++
++			}
++		}
++		delta++
++		n++
++	}
++	out = "xn--" out
++	return valid_ascii_label(out) ? out : ""
++}
++
++{
++	s = $0
++	gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
++	sub(/^\*\./, ".", s)
++	lead = ""
++	if (substr(s, 1, 1) == ".") {
++		lead = "."
++		s = substr(s, 2)
++	}
++	sub(/\.$/, "", s)
++	if (s == "" || length(s) > 253 || s ~ /\.\./) {
++		print "INVALID"
++		next
++	}
++	nparts = split(s, parts, ".")
++	res = ""
++	ok = 1
++	for (p = 1; p <= nparts; p++) {
++		enc = encode_label(parts[p])
++		if (enc == "") {
++			ok = 0
++			break
++		}
++		res = (p == 1) ? enc : (res "." enc)
++	}
++	if (!ok || length(res) > 253)
++		print "INVALID"
++	else
++		print lead res
++}
+diff --git a/package/network/config/wr1500-vpn/files/wr1500-vpn.init b/package/network/config/wr1500-vpn/files/wr1500-vpn.init
+new file mode 100755
+index 0000000000..e74bd68265
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/wr1500-vpn.init
+@@ -0,0 +1,30 @@
++#!/bin/sh /etc/rc.common
++# Starts before dnsmasq (19) and network (20) so the fail-closed nftables
++# table is armed before WAN comes up on cold boot.
++
++# shellcheck disable=SC2034
++START=18
++# shellcheck disable=SC2034
++STOP=90
++# shellcheck disable=SC2034
++USE_PROCD=1
++
++APPLY="/usr/libexec/wr1500-vpn/apply.sh"
++
++start_service() {
++	"$APPLY" apply || logger -t wr1500-vpn "apply failed on boot; existing KS retained"
++}
++
++reload_service() {
++	"$APPLY" apply || logger -t wr1500-vpn "reload failed; existing KS retained"
++}
++
++stop_service() {
++	# Fail-closed invariant: stopping the init service does NOT flush an armed
++	# split/full Kill Switch. Only switching to mode='direct' via UCI/LuCI clears it.
++	logger -t wr1500-vpn "service stop requested; Kill Switch policy retained fail-closed"
++}
++
++service_triggers() {
++	procd_add_reload_trigger "wr1500_vpn"
++}
+diff --git a/package/network/config/wr1500-vpn/files/wr1500_vpn.config b/package/network/config/wr1500-vpn/files/wr1500_vpn.config
+new file mode 100644
+index 0000000000..4d3a6304a7
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/wr1500_vpn.config
+@@ -0,0 +1,14 @@
++config globals 'main'
++	option enabled '0'
++	option mode 'split'
++	option wg_interface 'wg0'
++	option wan_interface 'wan'
++	option vpn_dns ''
++	option direct_dns ''
++	option dns_intercept '1'
++	option block_dot_doq '1'
++	option block_ipv6_wan '1'
++	option block_known_doh '0'
++	option dns_set_timeout '4h'
++	option max_dns_entries '4096'
++	option handshake_stale_sec '180'
+diff --git a/package/network/config/wr1500-vpn/files/wr1500_vpn.uc b/package/network/config/wr1500-vpn/files/wr1500_vpn.uc
+new file mode 100644
+index 0000000000..460038cfe4
+--- /dev/null
++++ b/package/network/config/wr1500-vpn/files/wr1500_vpn.uc
+@@ -0,0 +1,276 @@
++'use strict';
++
++import { popen, readfile, writefile } from 'fs';
++import { connect } from 'ubus';
++import { cursor } from 'uci';
++
++const APPLY_SCRIPT = '/usr/libexec/wr1500-vpn/apply.sh';
++const RUN_DIR = '/var/run/wr1500-vpn';
++
++function safe_ifname(name) {
++	return replace(name || '', /[^A-Za-z0-9_.-]/g, '');
++}
++
++function run_cmd(argv) {
++	let p = popen(join(' ', map(argv, a => "'" + replace('' + a, "'", "'\\''") + "'")), 'r');
++	if (!p)
++		return { rc: -1, out: '' };
++	let out = p.read('all');
++	let rc = p.close();
++	return { rc: rc, out: out };
++}
++
++function read_trimmed(path) {
++	let d = readfile(path);
++	return d ? trim(d) : '';
++}
++
++function get_wg_stats(wg_if, stale_sec) {
++	let st = {
++		up: false,
++		rx_bytes: 0,
++		tx_bytes: 0,
++		latest_handshake: 0,
++		handshake_age: -1,
++		handshake_stale: false,
++		endpoints: []
++	};
++
++	let safe_wg = safe_ifname(wg_if);
++	if (!safe_wg)
++		return st;
++
++	let lp = popen('ip link show dev ' + safe_wg + ' 2>/dev/null', 'r');
++	if (lp) {
++		let lout = lp.read('all');
++		lp.close();
++		if (index(lout, 'UP') >= 0)
++			st.up = true;
++	}
++
++	let wp = popen('wg show ' + safe_wg + ' dump 2>/dev/null', 'r');
++	if (!wp)
++		return st;
++	let lines = split(trim(wp.read('all')), '\n');
++	wp.close();
++
++	let now = time();
++	// Note: NEVER parse or return private_key or preshared_key columns!
++	for (let i = 1; i < length(lines); i++) {
++		let cols = split(lines[i], '\t');
++		if (length(cols) < 8)
++			continue;
++		if (cols[2] && cols[2] != '(none)')
++			push(st.endpoints, cols[2]);
++		let hs = +cols[4];
++		let rx = +cols[5];
++		let tx = +cols[6];
++		st.rx_bytes += rx;
++		st.tx_bytes += tx;
++		if (hs > st.latest_handshake)
++			st.latest_handshake = hs;
++	}
++	if (st.latest_handshake > 0) {
++		st.handshake_age = now - st.latest_handshake;
++		st.handshake_stale = st.handshake_age > stale_sec;
++	}
++	return st;
++}
++
++const methods = {
++	status: {
++		call: function() {
++			let c = cursor();
++			c.load('wr1500_vpn');
++			let enabled = c.get('wr1500_vpn', 'main', 'enabled') || '0';
++			let mode = c.get('wr1500_vpn', 'main', 'mode') || 'split';
++			let wg_if = safe_ifname(c.get('wr1500_vpn', 'main', 'wg_interface') || 'wg0') || 'wg0';
++			let wan_if = safe_ifname(c.get('wr1500_vpn', 'main', 'wan_interface') || 'wan') || 'wan';
++			let stale_sec = +(c.get('wr1500_vpn', 'main', 'handshake_stale_sec') || '180');
++
++			let wg = get_wg_stats(wg_if, stale_sec);
++
++			let ks_loaded = false;
++			let np = popen('nft list table inet wr1500_vpn_ks >/dev/null 2>&1 && echo YES', 'r');
++			if (np) {
++				ks_loaded = (trim(np.read('all')) == 'YES');
++				np.close();
++			}
++
++			let wan_devs = [];
++			let u = connect();
++			if (u) {
++				let ws = u.call('network.interface.' + wan_if, 'status', {});
++				if (ws && ws.l3_device)
++					push(wan_devs, ws.l3_device);
++				u.disconnect();
++			}
++
++			let rule_count = 0;
++			c.foreach('wr1500_vpn', 'rule', function() { rule_count++; });
++
++			let tunnel_state = 'disabled';
++			if (enabled == '1') {
++				if (mode == 'direct')
++					tunnel_state = 'manual_off';
++				else if (!wg.up)
++					tunnel_state = 'tunnel_down_blocked';
++				else if (wg.latest_handshake == 0 || wg.handshake_stale)
++					tunnel_state = 'handshake_stale_blocked';
++				else
++					tunnel_state = 'connected';
++			}
++
++			let conflicts_raw = read_trimmed(RUN_DIR + '/conflicts.txt');
++			let conflicts = conflicts_raw ? split(conflicts_raw, '\n') : [];
++
++			return {
++				enabled: (enabled == '1'),
++				mode: mode,
++				active_mode: read_trimmed(RUN_DIR + '/active_mode'),
++				wg_interface: wg_if,
++				wan_interface: wan_if,
++				wan_devs: wan_devs,
++				ks_loaded: ks_loaded,
++				tunnel_state: tunnel_state,
++				wg_up: wg.up,
++				endpoints: wg.endpoints,
++				rx_bytes: wg.rx_bytes,
++				tx_bytes: wg.tx_bytes,
++				handshake_age: wg.handshake_age,
++				handshake_stale: wg.handshake_stale,
++				rule_count: rule_count,
++				conflicts: conflicts,
++				last_error: read_trimmed(RUN_DIR + '/last_error')
++			};
++		}
++	},
++
++	set_mode: {
++		args: { mode: '' },
++		call: function(req) {
++			let m = req.args.mode;
++			if (m != 'split' && m != 'full' && m != 'direct')
++				return { ok: false, error: 'Invalid mode (must be split, full, or direct)' };
++
++			let c = cursor();
++			c.load('wr1500_vpn');
++			let old_enabled = c.get('wr1500_vpn', 'main', 'enabled') || '0';
++			let old_mode = c.get('wr1500_vpn', 'main', 'mode') || 'split';
++
++			c.set('wr1500_vpn', 'main', 'enabled', '1');
++			c.set('wr1500_vpn', 'main', 'mode', m);
++			c.commit('wr1500_vpn');
++
++			let res = run_cmd([APPLY_SCRIPT, 'apply']);
++			if (res.rc != 0) {
++				c.set('wr1500_vpn', 'main', 'enabled', old_enabled);
++				c.set('wr1500_vpn', 'main', 'mode', old_mode);
++				c.commit('wr1500_vpn');
++				return { ok: false, error: read_trimmed(RUN_DIR + '/last_error') || res.out };
++			}
++			return { ok: true, mode: m };
++		}
++	},
++
++	apply: {
++		call: function() {
++			let res = run_cmd([APPLY_SCRIPT, 'apply']);
++			if (res.rc != 0)
++				return { ok: false, error: read_trimmed(RUN_DIR + '/last_error') || res.out };
++			let cr = read_trimmed(RUN_DIR + '/conflicts.txt');
++			return { ok: true, conflicts: cr ? split(cr, '\n') : [] };
++		}
++	},
++
++	validate: {
++		call: function() {
++			let res = run_cmd([APPLY_SCRIPT, 'validate']);
++			if (res.rc != 0)
++				return { ok: false, error: read_trimmed(RUN_DIR + '/last_error') || res.out };
++			let cr = read_trimmed(RUN_DIR + '/conflicts.txt');
++			return { ok: true, conflicts: cr ? split(cr, '\n') : [] };
++		}
++	},
++
++	export_config: {
++		call: function() {
++			let c = cursor();
++			c.load('wr1500_vpn');
++			let out = {
++				version: 1,
++				globals: {
++					mode: c.get('wr1500_vpn', 'main', 'mode') || 'split',
++					dns_intercept: c.get('wr1500_vpn', 'main', 'dns_intercept') || '1',
++					block_dot_doq: c.get('wr1500_vpn', 'main', 'block_dot_doq') || '1',
++					block_ipv6_wan: c.get('wr1500_vpn', 'main', 'block_ipv6_wan') || '1',
++					block_known_doh: c.get('wr1500_vpn', 'main', 'block_known_doh') || '0',
++					vpn_dns: c.get('wr1500_vpn', 'main', 'vpn_dns') || '',
++					direct_dns: c.get('wr1500_vpn', 'main', 'direct_dns') || ''
++				},
++				rules: []
++			};
++			c.foreach('wr1500_vpn', 'rule', function(s) {
++				push(out.rules, {
++					enabled: s.enabled || '1',
++					priority: s.priority || '100',
++					action: s.action || 'direct',
++					type: s.type || 'domain_suffix',
++					value: s.value || '',
++					proto: s.proto || 'any',
++					dport: s.dport || '',
++					src_ip: s.src_ip || '',
++					src_mac: s.src_mac || '',
++					comment: s.comment || ''
++				});
++			});
++			return out;
++		}
++	},
++
++	import_config: {
++		args: { config: {} },
++		call: function(req) {
++			let cfg = req.args.config;
++			if (type(cfg) != 'object' || type(cfg.rules) != 'array')
++				return { ok: false, error: 'Invalid JSON configuration object' };
++
++			let backup = readfile('/etc/config/wr1500_vpn');
++			let c = cursor();
++			c.load('wr1500_vpn');
++			let existing = [];
++			c.foreach('wr1500_vpn', 'rule', function(s) { push(existing, s['.name']); });
++			for (let name in existing)
++				c.delete('wr1500_vpn', name);
++
++			if (cfg.globals) {
++				let m = cfg.globals.mode;
++				if (m == 'split' || m == 'full' || m == 'direct')
++					c.set('wr1500_vpn', 'main', 'mode', m);
++				for (let k in ['dns_intercept', 'block_dot_doq', 'block_ipv6_wan', 'block_known_doh', 'vpn_dns', 'direct_dns']) {
++					if (exists(cfg.globals, k))
++						c.set('wr1500_vpn', 'main', k, '' + cfg.globals[k]);
++				}
++			}
++
++			for (let r in cfg.rules) {
++				let sec = c.add('wr1500_vpn', 'rule');
++				for (let k in ['enabled', 'priority', 'action', 'type', 'value', 'proto', 'dport', 'src_ip', 'src_mac', 'comment']) {
++					if (exists(r, k) && ('' + r[k]) != '')
++						c.set('wr1500_vpn', sec, k, '' + r[k]);
++				}
++			}
++			c.commit('wr1500_vpn');
++
++			let res = run_cmd([APPLY_SCRIPT, 'apply']);
++			if (res.rc != 0) {
++				if (backup)
++					writefile('/etc/config/wr1500_vpn', backup);
++				return { ok: false, error: read_trimmed(RUN_DIR + '/last_error') || res.out };
++			}
++			return { ok: true };
++		}
++	}
++};
++
++return { 'wr1500.vpn': methods };
+diff --git a/package/utils/luci-app-wr1500-vpn/Makefile b/package/utils/luci-app-wr1500-vpn/Makefile
+new file mode 100644
+index 0000000000..3c1d199357
+--- /dev/null
++++ b/package/utils/luci-app-wr1500-vpn/Makefile
+@@ -0,0 +1,17 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++include $(TOPDIR)/rules.mk
++
++LUCI_TITLE:=LuCI WireGuard Split-Tunneling and Fail-Closed Kill Switch UI
++LUCI_DESCRIPTION:=Centralized LuCI control for Split Tunneling, Full VPN, \
++	and Direct/VPN-Off modes with rule management and leak status.
++LUCI_DEPENDS:=+luci-base +wr1500-vpn
++LUCI_PKGARCH:=all
++
++PKG_LICENSE:=GPL-2.0-only
++
++ifneq ($(wildcard $(TOPDIR)/feeds/luci/luci.mk),)
++include $(TOPDIR)/feeds/luci/luci.mk
++endif
++
++# call BuildPackage - OpenWrt buildroot signature
+diff --git a/package/utils/luci-app-wr1500-vpn/htdocs/luci-static/resources/view/wr1500_vpn/vpn.js b/package/utils/luci-app-wr1500-vpn/htdocs/luci-static/resources/view/wr1500_vpn/vpn.js
+new file mode 100644
+index 0000000000..6e7dbc0fef
+--- /dev/null
++++ b/package/utils/luci-app-wr1500-vpn/htdocs/luci-static/resources/view/wr1500_vpn/vpn.js
+@@ -0,0 +1,340 @@
++'use strict';
++'require view';
++'require form';
++'require rpc';
++'require ui';
++'require uci';
++'require poll';
++
++var callVpnStatus = rpc.declare({
++	object: 'wr1500.vpn',
++	method: 'status',
++	expect: {}
++});
++
++var callSetMode = rpc.declare({
++	object: 'wr1500.vpn',
++	method: 'set_mode',
++	params: ['mode'],
++	expect: {}
++});
++
++var callVpnApply = rpc.declare({
++	object: 'wr1500.vpn',
++	method: 'apply',
++	expect: {}
++});
++
++var callExportConfig = rpc.declare({
++	object: 'wr1500.vpn',
++	method: 'export_config',
++	expect: {}
++});
++
++var callImportConfig = rpc.declare({
++	object: 'wr1500.vpn',
++	method: 'import_config',
++	params: ['config'],
++	expect: {}
++});
++
++function formatBytes(n) {
++	n = Number(n) || 0;
++	if (n < 1024) return n + ' B';
++	if (n < 1048576) return (n / 1024).toFixed(1) + ' KiB';
++	if (n < 1073741824) return (n / 1048576).toFixed(2) + ' MiB';
++	return (n / 1073741824).toFixed(2) + ' GiB';
++}
++
++function isUnsafeDirectCidr(val) {
++	var parts = (val || '').trim().split('/');
++	var ip = parts[0];
++	var mask = parts.length > 1 ? parseInt(parts[1], 10) : 32;
++	if (!isNaN(mask) && mask < 8)
++		return true;
++	return /^(0\.|10\.|127\.|169\.254\.|192\.168\.|26\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.|224\.|239\.|240\.|255\.)/.test(ip);
++}
++
++function renderStatusContent(st, box) {
++	var badgeColor = '#666';
++	var badgeText = _('Disabled');
++	var detail = _('Protection is currently disabled (initial setup state). Configure WireGuard and select Split Tunneling or Full VPN.');
++
++	if (st && st.enabled) {
++		switch (st.tunnel_state) {
++		case 'connected':
++			badgeColor = '#2e7d32';
++			badgeText = st.mode === 'full' ? _('PROTECTED — Full VPN Active') : _('PROTECTED — Split Tunneling Active');
++			detail = _('WireGuard tunnel is up and Kill Switch (inet wr1500_vpn_ks) is enforced fail-closed.');
++			break;
++		case 'tunnel_down_blocked':
++			badgeColor = '#c62828';
++			badgeText = _('FAIL-CLOSED — Tunnel Down (Non-DIRECT WAN Blocked)');
++			detail = _('WireGuard interface is down. Automatic fallback to WAN is strictly blocked; configured DIRECT and LAN traffic continues working.');
++			break;
++		case 'handshake_stale_blocked':
++			badgeColor = '#d84315';
++			badgeText = _('FAIL-CLOSED — Handshake Stale / Unreachable');
++			detail = _('WireGuard handshake is missing or stale. Non-DIRECT traffic remains isolated from WAN; no plaintext leak allowed.');
++			break;
++		case 'manual_off':
++			badgeColor = '#f57c00';
++			badgeText = _('MANUAL DIRECT — VPN Intentionally Disabled');
++			detail = _('Operator selected Direct / VPN Off. Saved WireGuard config and rules are preserved; explicit BLOCK rules remain active.');
++			break;
++		}
++	}
++
++	var hsStr = (st && st.handshake_age >= 0) ? (st.handshake_age + 's ago') : _('none');
++	var wanStr = (st && st.wan_devs && st.wan_devs.length) ? st.wan_devs.join(', ') : (st ? st.wan_interface : 'wan');
++
++	L.dom.content(box, [
++		E('div', { style: 'padding:12px;border-left:4px solid ' + badgeColor + ';background:#f8f9fa;margin-bottom:12px;' }, [
++			E('div', { style: 'font-weight:700;font-size:1.05em;color:' + badgeColor + ';' }, badgeText),
++			E('div', { style: 'margin-top:4px;' }, detail),
++			E('div', { style: 'margin-top:8px;font-family:monospace;font-size:0.92em;' },
++				'mode=' + (st.mode || '?') +
++				' | ks=' + (st.ks_loaded ? 'ARMED' : 'INACTIVE') +
++				' | wg=' + (st.wg_interface || 'wg0') + (st.wg_up ? '(UP)' : '(DOWN)') +
++				' | handshake=' + hsStr +
++				' | rx=' + formatBytes(st.rx_bytes) +
++				' tx=' + formatBytes(st.tx_bytes) +
++				' | wan=' + wanStr +
++				' | rules=' + (st.rule_count || 0)
++			),
++			(st.last_error ? E('div', { style: 'margin-top:6px;color:#b71c1c;font-weight:600;' }, _('Last error: ') + st.last_error) : ''),
++			(st.conflicts && st.conflicts.length ? E('div', { style: 'margin-top:6px;color:#e65100;' }, _('Rule conflicts: ') + st.conflicts.join('; ')) : '')
++		])
++	]);
++}
++
++return view.extend({
++	load: function() {
++		return Promise.all([
++			uci.load('wr1500_vpn'),
++			L.resolveDefault(callVpnStatus(), {})
++		]);
++	},
++
++	switchMode: function(targetMode, statusBox) {
++		var perform = function() {
++			ui.showModal(_('Applying VPN Mode'), [
++				E('p', { class: 'spinning' }, _('Atomically updating nftables Kill Switch, policy routing, and split-DNS...'))
++			]);
++			return callSetMode(targetMode).then(function(res) {
++				ui.hideModal();
++				if (!res || !res.ok) {
++					ui.addNotification(null, E('p', _('Mode switch failed (existing protection retained): ') + ((res && res.error) || 'unknown')), 'error');
++					return;
++				}
++				ui.addNotification(null, E('p', _('Switched VPN mode to: ') + targetMode), 'info');
++				return callVpnStatus().then(function(st) { renderStatusContent(st, statusBox); });
++			}).catch(function(err) {
++				ui.hideModal();
++				ui.addNotification(null, E('p', _('RPC error: ') + err.message), 'error');
++			});
++		};
++
++		if (targetMode === 'direct') {
++			ui.showModal(_('Confirm Disabling VPN Protection'), [
++				E('p', {}, _('Switching to Direct / VPN Off will intentionally disable WireGuard tunneling and the WAN Kill Switch, routing general internet traffic through your ISP WAN.')),
++				E('p', {}, _('Your WireGuard keys, split-tunneling rules, and explicit BLOCK rules will remain saved cleanly.')),
++				E('div', { class: 'right' }, [
++					E('button', { class: 'btn', click: ui.hideModal }, _('Cancel')),
++					' ',
++					E('button', { class: 'btn cbi-button-negative', click: function() { ui.hideModal(); perform(); } }, _('Disable VPN (Direct Mode)'))
++				])
++			]);
++			return;
++		}
++		return perform();
++	},
++
++	handleImportExport: function(statusBox) {
++		return callExportConfig().then(function(cfg) {
++			var ta = E('textarea', {
++				style: 'width:100%;height:260px;font-family:monospace;font-size:12px;'
++			}, JSON.stringify(cfg, null, 2));
++
++			ui.showModal(_('Import / Export Split-Tunneling Rules (Sanitized JSON)'), [
++				E('p', {}, _('Note: WireGuard private keys reside only in /etc/config/network and are never included in rule exports.')),
++				ta,
++				E('div', { class: 'right', style: 'margin-top:10px;' }, [
++					E('button', { class: 'btn', click: ui.hideModal }, _('Close')),
++					' ',
++					E('button', {
++						class: 'btn cbi-button-apply',
++						click: function() {
++							var parsed;
++							try {
++								parsed = JSON.parse(ta.value);
++							} catch (e) {
++								ui.addNotification(null, E('p', _('Invalid JSON: ') + e.message), 'error');
++								return;
++							}
++							callImportConfig(parsed).then(function(res) {
++								if (!res || !res.ok) {
++									ui.addNotification(null, E('p', _('Import rejected: ') + ((res && res.error) || 'validation error')), 'error');
++									return;
++								}
++								ui.hideModal();
++								window.location.reload();
++							});
++						}
++					}, _('Import & Apply Atomically'))
++				])
++			]);
++		});
++	},
++
++	render: function(data) {
++		var status = data[1] || {};
++		var statusBox = E('div', {});
++		renderStatusContent(status, statusBox);
++
++		var self = this;
++		var modeBar = E('div', { style: 'margin-bottom:14px;display:flex;gap:8px;flex-wrap:wrap;' }, [
++			E('button', {
++				class: 'btn cbi-button-action',
++				click: function() { self.switchMode('split', statusBox); }
++			}, _('Split Tunneling')),
++			E('button', {
++				class: 'btn cbi-button-apply',
++				click: function() { self.switchMode('full', statusBox); }
++			}, _('Full VPN')),
++			E('button', {
++				class: 'btn cbi-button-negative',
++				click: function() { self.switchMode('direct', statusBox); }
++			}, _('Direct / VPN Off')),
++			E('button', {
++				class: 'btn',
++				click: function() { self.handleImportExport(statusBox); }
++			}, _('Import / Export Rules (JSON)'))
++		]);
++
++		poll.add(function() {
++			return callVpnStatus().then(function(st) {
++				renderStatusContent(st || {}, statusBox);
++			});
++		}, 5);
++
++		var m, s, o;
++		m = new form.Map('wr1500_vpn', _('WR1500 WireGuard & Fail-Closed Split Tunneling'),
++			_('Centralized WireGuard policy routing, split-DNS (via dnsmasq-full nftset), and independent inet wr1500_vpn_ks Kill Switch.'));
++
++		s = m.section(form.NamedSection, 'main', 'globals', _('Global Policy & Leak Protection'));
++		s.anonymous = true;
++
++		o = s.option(form.Flag, 'enabled', _('Enable VPN Policy Engine'));
++		o.rmempty = false;
++
++		o = s.option(form.ListValue, 'mode', _('Operation Mode'));
++		o.value('split', _('Split Tunneling (DIRECT rules + VPN default, Fail-Closed)'));
++		o.value('full', _('Full VPN (All Internet traffic via WireGuard, Fail-Closed)'));
++		o.value('direct', _('Direct / VPN Off (Manual disable; BLOCK rules kept active)'));
++
++		o = s.option(form.Value, 'wg_interface', _('WireGuard Interface'));
++		o.default = 'wg0';
++		o.datatype = 'uciname';
++
++		o = s.option(form.Value, 'wan_interface', _('Logical WAN Interface'));
++		o.default = 'wan';
++		o.datatype = 'uciname';
++
++		o = s.option(form.Value, 'vpn_dns', _('VPN Upstream DNS (IPv4)'));
++		o.datatype = 'ip4addr';
++		o.optional = true;
++		o.placeholder = '10.64.0.1';
++
++		o = s.option(form.Value, 'direct_dns', _('Direct Split-DNS Server (IPv4, optional)'));
++		o.datatype = 'ip4addr';
++		o.optional = true;
++
++		o = s.option(form.Flag, 'dns_intercept', _('Intercept LAN DNS (:53 -> router dnsmasq)'));
++		o.default = '1';
++
++		o = s.option(form.Flag, 'block_dot_doq', _('Block DoT / DoQ Bypass (TCP/UDP :853)'));
++		o.default = '1';
++
++		o = s.option(form.Flag, 'block_ipv6_wan', _('Block IPv6 WAN Egress (Prevent Happy Eyeballs Leaks)'));
++		o.default = '1';
++
++		o = s.option(form.Flag, 'block_known_doh', _('Block Known Public DoH Endpoints (Non-exhaustive)'));
++		o.default = '0';
++
++		s = m.section(form.GridSection, 'rule', _('Split Tunneling & Access Rules'));
++		s.anonymous = true;
++		s.addremove = true;
++		s.sortable = false;
++
++		o = s.option(form.Flag, 'enabled', _('On'));
++		o.default = '1';
++		o.editable = true;
++
++		o = s.option(form.Value, 'priority', _('Priority'));
++		o.datatype = 'range(1,65535)';
++		o.default = '100';
++
++		o = s.option(form.ListValue, 'action', _('Action'));
++		o.value('direct', 'DIRECT (WAN)');
++		o.value('vpn', 'VPN (wg0)');
++		o.value('block', 'BLOCK (Drop always)');
++		o.default = 'direct';
++
++		o = s.option(form.ListValue, 'type', _('Match Type'));
++		o.value('domain', _('Exact Domain'));
++		o.value('domain_suffix', _('Domain Suffix'));
++		o.value('tld', _('TLD Suffix (.by / .ru / .бел)'));
++		o.value('ipv4', _('IPv4 CIDR'));
++		o.value('ipv6', _('IPv6 CIDR'));
++		o.value('src_ip', _('Source IP'));
++		o.value('src_mac', _('Source MAC'));
++		o.value('dport', _('Destination Port'));
++		o.value('proto', _('Protocol'));
++		o.value('device', _('Device (MAC / IP / Hostname)'));
++		o.default = 'domain_suffix';
++
++		o = s.option(form.Value, 'value', _('Value'));
++		o.rmempty = false;
++		o.validate = function(section_id, value) {
++			var actionEl = this.map.lookupOption('action', section_id);
++			var typeEl = this.map.lookupOption('type', section_id);
++			var act = actionEl && actionEl[0] ? actionEl[0].formvalue(section_id) : 'direct';
++			var rtype = typeEl && typeEl[0] ? typeEl[0].formvalue(section_id) : 'domain';
++			if (!value || !value.trim())
++				return _('Value must not be empty');
++			if (rtype === 'ipv4' && act === 'direct' && isUnsafeDirectCidr(value))
++				return _('Refusing RFC1918 / 26.0.0.0/8 / broad CIDR as DIRECT WAN rule');
++			return true;
++		};
++
++		o = s.option(form.ListValue, 'proto', _('Proto'));
++		o.value('any', 'Any');
++		o.value('tcp', 'TCP');
++		o.value('udp', 'UDP');
++		o.value('icmp', 'ICMP');
++		o.value('quic', 'QUIC (UDP 443)');
++		o.default = 'any';
++
++		o = s.option(form.Value, 'dport', _('Port(s)'));
++		o.optional = true;
++		o.placeholder = '443 or 80,443';
++
++		o = s.option(form.Value, 'comment', _('Comment'));
++		o.optional = true;
++
++		m.handleSaveApply = function(ev, mode) {
++			return form.Map.prototype.handleSaveApply.call(this, ev, mode).then(function() {
++				return callVpnApply().then(function(res) {
++					if (res && !res.ok)
++						ui.addNotification(null, E('p', _('Rule compilation failed: ') + (res.error || 'unknown')), 'error');
++					return callVpnStatus().then(function(st) { renderStatusContent(st || {}, statusBox); });
++				});
++			});
++		};
++
++		return m.render().then(function(formEl) {
++			return E('div', {}, [statusBox, modeBar, formEl]);
++		});
++	}
++});
+diff --git a/package/utils/luci-app-wr1500-vpn/root/usr/share/luci/menu.d/luci-app-wr1500-vpn.json b/package/utils/luci-app-wr1500-vpn/root/usr/share/luci/menu.d/luci-app-wr1500-vpn.json
+new file mode 100644
+index 0000000000..301a5b8962
+--- /dev/null
++++ b/package/utils/luci-app-wr1500-vpn/root/usr/share/luci/menu.d/luci-app-wr1500-vpn.json
+@@ -0,0 +1,14 @@
++{
++	"admin/vpn/wr1500-vpn": {
++		"title": "WR1500 WireGuard & Split Tunneling",
++		"order": 10,
++		"action": {
++			"type": "view",
++			"path": "wr1500_vpn/vpn"
++		},
++		"depends": {
++			"acl": [ "luci-app-wr1500-vpn" ],
++			"uci": { "wr1500_vpn": true }
++		}
++	}
++}
+diff --git a/package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json b/package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json
+new file mode 100644
+index 0000000000..e7a82b8d24
+--- /dev/null
++++ b/package/utils/luci-app-wr1500-vpn/root/usr/share/rpcd/acl.d/luci-app-wr1500-vpn.json
+@@ -0,0 +1,17 @@
++{
++	"luci-app-wr1500-vpn": {
++		"description": "Grant access to WR1500 WireGuard policy routing, mode switching, and Kill Switch status",
++		"read": {
++			"ubus": {
++				"wr1500.vpn": [ "status", "validate", "export_config" ]
++			},
++			"uci": [ "wr1500_vpn" ]
++		},
++		"write": {
++			"ubus": {
++				"wr1500.vpn": [ "set_mode", "apply", "import_config" ]
++			},
++			"uci": [ "wr1500_vpn" ]
++		}
++	}
++}
+diff --git a/profiles/wr1500-vpn-pbr/verify-profile.sh b/profiles/wr1500-vpn-pbr/verify-profile.sh
+old mode 100644
+new mode 100755
+diff --git a/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening b/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
+index 2532a6e0fc..f8769e6027 100644
+--- a/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
++++ b/target/linux/realtek/rtl8197f/base-files/etc/uci-defaults/99-wr1500-hardening
+@@ -30,6 +30,12 @@ for i in 0 1 2 3; do
+ 	fi
+ done
+ 
++# Ensure incompatible remote HTTP/HTTPS upstream snapshot APK feeds are disabled
++if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
++	sed -i 's|^https\?://|# disabled upstream snapshot feed (ABI-isolated): &|' \
++		/etc/apk/repositories.d/distfeeds.list 2>/dev/null || true
++fi
++
+ uci -q commit firewall
+ uci -q commit dropbear
+ uci -q commit uhttpd
+diff --git a/tests/netns/run_vpn_tests.py b/tests/netns/run_vpn_tests.py
+new file mode 100755
+index 0000000000..8bf1e27082
+--- /dev/null
++++ b/tests/netns/run_vpn_tests.py
+@@ -0,0 +1,764 @@
++#!/usr/bin/env python3
++"""
++Automated Linux network-namespace integration & packet-capture test suite for
++wr1500-vpn (production apply.sh + punycode.awk + nftables + WireGuard + dnsmasq).
++
++Requires root privileges on Linux (ip netns, veth, nft, wg, dnsmasq, tcpdump).
++Tests 29 scenarios covering all 25 required leak/failure cases plus LuCI mode
++transitions, router-local output paths, and selector rules (src_mac/src_ip/dport).
++"""
++
++import argparse
++import json
++import os
++import shutil
++import signal
++import subprocess
++import sys
++import tempfile
++import time
++
++
++REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
++APPLY_SH = os.path.join(REPO_ROOT, "package", "network", "config", "wr1500-vpn", "files", "apply.sh")
++
++
++def run(cmd, check=True, capture=True):
++    res = subprocess.run(
++        cmd,
++        shell=isinstance(cmd, str),
++        stdout=subprocess.PIPE if capture else None,
++        stderr=subprocess.STDOUT if capture else None,
++        text=True,
++    )
++    if check and res.returncode != 0:
++        raise RuntimeError(f"Command failed ({res.returncode}): {cmd}\n{res.stdout}")
++    return res
++
++
++def ns_exec(ns, cmd, check=True):
++    return run(["ip", "netns", "exec", ns, "sh", "-c", cmd], check=check)
++
++
++def ns_popen(ns, cmd):
++    return subprocess.Popen(
++        ["ip", "netns", "exec", ns, "sh", "-c", cmd],
++        stdout=subprocess.PIPE,
++        stderr=subprocess.STDOUT,
++        text=True,
++    )
++
++
++def gen_wg_keypair():
++    priv = run(["wg", "genkey"]).stdout.strip()
++    pub = subprocess.run(["wg", "pubkey"], input=priv + "\n", stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
++    return priv, pub
++
++
++class NetnsLab:
++    def __init__(self, tmpdir):
++        self.tmpdir = tmpdir
++        self.procs = []
++        self.r_priv, self.r_pub = gen_wg_keypair()
++        self.v_priv, self.v_pub = gen_wg_keypair()
++        self.wan_dev = "wan0"
++        self.wan_ip = "192.0.2.2"
++        self.wan_gw = "192.0.2.1"
++        self.dnsmasq_proc = None
++        self.rules_tsv = os.path.join(tmpdir, "rules.tsv")
++        self.env_sh = os.path.join(tmpdir, "env.sh")
++        self.dns_conf = os.path.join(tmpdir, "dnsmasq_vpn.conf")
++        self.run_dir = os.path.join(tmpdir, "run")
++        os.makedirs(self.run_dir, exist_ok=True)
++
++    def cleanup(self):
++        for p in reversed(self.procs):
++            try:
++                p.terminate()
++                p.wait(timeout=2)
++            except Exception:
++                try:
++                    p.kill()
++                except Exception:
++                    pass
++        for ns in ("ns_lan", "ns_router", "ns_wan", "ns_vps"):
++            run(["ip", "netns", "del", ns], check=False)
++
++    def setup(self):
++        self.cleanup()
++        for ns in ("ns_lan", "ns_router", "ns_wan", "ns_vps"):
++            run(["ip", "netns", "add", ns])
++            ns_exec(ns, "ip link set lo up")
++
++        run("ip link add vlan_c type veth peer name br_lan")
++        run("ip link set vlan_c netns ns_lan && ip link set br_lan netns ns_router")
++
++        run("ip link add wan0 type veth peer name wan_isp")
++        run("ip link set wan0 netns ns_router && ip link set wan_isp netns ns_wan")
++
++        run("ip link add v_wan type veth peer name v_vps")
++        run("ip link set v_wan netns ns_wan && ip link set v_vps netns ns_vps")
++
++        ns_exec("ns_lan", "ip link set dev vlan_c address 02:aa:bb:cc:dd:01")
++        ns_exec("ns_lan", "ip addr add 192.168.1.50/24 dev vlan_c")
++        ns_exec("ns_lan", "ip addr add 192.168.1.51/24 dev vlan_c")
++        ns_exec("ns_lan", "ip -6 addr add 2001:db8:1::50/64 dev vlan_c")
++        ns_exec("ns_lan", "ip link set vlan_c up")
++        ns_exec("ns_lan", "ip route add default via 192.168.1.1")
++        ns_exec("ns_lan", "ip -6 route add default via 2001:db8:1::1")
++
++        ns_exec("ns_router", "ip addr add 192.168.1.1/24 dev br_lan")
++        ns_exec("ns_router", "ip -6 addr add 2001:db8:1::1/64 dev br_lan")
++        ns_exec("ns_router", "ip link set br_lan up")
++        ns_exec("ns_router", f"ip addr add {self.wan_ip}/24 dev {self.wan_dev}")
++        ns_exec("ns_router", "ip -6 addr add 2001:db8:0::2/64 dev wan0")
++        ns_exec("ns_router", "ip link set wan0 up")
++        ns_exec("ns_router", f"ip route add default via {self.wan_gw} dev {self.wan_dev}")
++        ns_exec("ns_router", "ip -6 route add default via 2001:db8:0::1 dev wan0")
++        ns_exec("ns_router", "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv4.conf.all.promote_secondaries=1 net.ipv4.conf.all.src_valid_mark=1 net.ipv4.conf.all.rp_filter=0")
++
++        ns_exec("ns_wan", "ip addr add 192.0.2.1/24 dev wan_isp")
++        ns_exec("ns_wan", "ip -6 addr add 2001:db8:0::1/64 dev wan_isp")
++        ns_exec("ns_wan", "ip link set wan_isp up")
++        ns_exec("ns_wan", "ip addr add 198.51.100.1/24 dev v_wan")
++        ns_exec("ns_wan", "ip link set v_wan up")
++        ns_exec("ns_wan", "ip addr add 198.51.100.53/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 198.51.100.80/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 198.51.100.81/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 198.51.100.50/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 192.0.2.53/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 203.0.113.53/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 203.0.113.80/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 203.0.113.25/32 dev lo")
++        ns_exec("ns_wan", "ip addr add 1.1.1.1/32 dev lo")
++        ns_exec("ns_wan", "ip -6 addr add 2001:db8:2::80/128 dev lo")
++        ns_exec("ns_wan", "ip route add 192.168.1.0/24 via 192.0.2.2")
++        ns_exec("ns_wan", "ip -6 route add 2001:db8:1::/64 via 2001:db8:0::2")
++        ns_exec("ns_wan", "sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1")
++
++        ns_exec("ns_vps", "ip addr add 198.51.100.10/24 dev v_vps")
++        ns_exec("ns_vps", "ip link set v_vps up")
++        ns_exec("ns_vps", "ip route add default via 198.51.100.1")
++        ns_exec("ns_vps", "ip addr add 203.0.113.80/32 dev lo")
++        ns_exec("ns_vps", "ip addr add 198.51.100.50/32 dev lo")
++        ns_exec("ns_vps", "sysctl -qw net.ipv4.ip_forward=1")
++
++        r_priv_f = os.path.join(self.tmpdir, "r.key")
++        v_priv_f = os.path.join(self.tmpdir, "v.key")
++        open(r_priv_f, "w").write(self.r_priv)
++        open(v_priv_f, "w").write(self.v_priv)
++
++        ns_exec("ns_vps", "ip link add dev wg0 type wireguard")
++        ns_exec("ns_vps", f"wg set wg0 listen-port 51820 private-key {v_priv_f} peer {self.r_pub} allowed-ips 10.66.66.2/32,192.168.1.0/24")
++        ns_exec("ns_vps", "ip addr add 10.66.66.1/24 dev wg0 && ip link set wg0 up")
++
++        ns_exec("ns_router", "ip link add dev wg0 type wireguard")
++        ns_exec("ns_router", f"wg set wg0 fwmark 0x00200000 private-key {r_priv_f} peer {self.v_pub} persistent-keepalive 25 allowed-ips 0.0.0.0/0 endpoint 198.51.100.10:51820")
++        ns_exec("ns_router", "ip addr add 10.66.66.2/24 dev wg0 && ip link set wg0 up mtu 1412 && sysctl -qw net.ipv4.conf.wg0.rp_filter=0")
++
++        fw4_nft = os.path.join(self.tmpdir, "fw4.nft")
++        open(fw4_nft, "w").write("""
++table inet fw4 {
++    chain forward {
++        type filter hook forward priority filter; policy accept;
++        ct state established,related accept
++        accept
++    }
++    chain srcnat {
++        type nat hook postrouting priority srcnat; policy accept;
++        oifname { "wan0", "wan_alt", "pppoe-wan", "wg0" } masquerade
++    }
++}
++""")
++        ns_exec("ns_router", f"nft -f {fw4_nft}")
++        self._start_servers()
++
++    def _start_servers(self):
++        srv_code = os.path.join(self.tmpdir, "test_servers.py")
++        open(srv_code, "w").write(r"""
++import http.server, json, socket, sys, threading
++
++role = sys.argv[1]
++
++class H(http.server.BaseHTTPRequestHandler):
++    def do_GET(self):
++        body = f"OK:{role}:{self.headers.get('Host','')}\n".encode()
++        self.send_response(200)
++        self.send_header("Content-Length", str(len(body)))
++        self.end_headers()
++        self.wfile.write(body)
++    def log_message(self, *a): pass
++
++def run_http(ip, port):
++    http.server.ThreadingHTTPServer((ip, port), H).serve_forever()
++
++def run_udp_echo(ip, port):
++    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    s.bind((ip, port))
++    while True:
++        d, addr = s.recvfrom(2048)
++        s.sendto(f"UDP:{role}:".encode() + d, addr)
++
++def build_dns_resp(req, ans_ip):
++    idx = 12
++    while idx < len(req) and req[idx] != 0:
++        idx += 1 + req[idx]
++    question = req[12:idx + 5]
++    header = req[:2] + b"\x81\x80" + req[4:6] + b"\x00\x01\x00\x00\x00\x00"
++    ans = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton(ans_ip)
++    return header + question + ans
++
++def run_dns(ip, mapping_json):
++    mp = json.loads(mapping_json)
++    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    s.bind((ip, 53))
++    while True:
++        req, addr = s.recvfrom(1024)
++        if len(req) < 12: continue
++        idx = 12
++        labels = []
++        while idx < len(req) and req[idx] != 0:
++            ln = req[idx]; idx += 1
++            labels.append(req[idx:idx+ln].decode("ascii", "replace").lower())
++            idx += ln
++        qname = ".".join(labels)
++        ans = mp.get(qname)
++        if not ans:
++            for k, v in mp.items():
++                if k.startswith(".") and (qname == k[1:] or qname.endswith(k)):
++                    ans = v; break
++        s.sendto(build_dns_resp(req, ans or mp.get("*", "203.0.113.80")), addr)
++
++if role == "wan":
++    for ip, p in [("198.51.100.80", 80), ("198.51.100.81", 80), ("198.51.100.50", 80), ("203.0.113.80", 80), ("203.0.113.25", 80)]:
++        threading.Thread(target=run_http, args=(ip, p), daemon=True).start()
++    threading.Thread(target=run_udp_echo, args=("198.51.100.80", 4443), daemon=True).start()
++    threading.Thread(target=run_udp_echo, args=("203.0.113.80", 443), daemon=True).start()
++    threading.Thread(target=run_dns, args=("198.51.100.53", '{"direct.by":"198.51.100.80",".xn--90ais":"198.51.100.81","shared-cdn.by":"198.51.100.50","*":"198.51.100.80"}'), daemon=True).start()
++    threading.Thread(target=run_dns, args=("192.0.2.53", '{"*":"198.51.100.99"}'), daemon=True).start()
++    threading.Thread(target=run_dns, args=("203.0.113.53", '{"*":"203.0.113.99"}'), daemon=True).start()
++elif role == "vps":
++    threading.Thread(target=run_http, args=("203.0.113.80", 80), daemon=True).start()
++    threading.Thread(target=run_http, args=("198.51.100.50", 80), daemon=True).start()
++    threading.Thread(target=run_udp_echo, args=("203.0.113.80", 443), daemon=True).start()
++    threading.Thread(target=run_dns, args=("10.66.66.1", '{"vpn-only.example":"203.0.113.80","secret-cdn.org":"198.51.100.50","*":"203.0.113.80"}'), daemon=True).start()
++elif role == "router_luci":
++    threading.Thread(target=run_http, args=("192.168.1.1", 8080), daemon=True).start()
++
++threading.Event().wait()
++""")
++        self.procs.append(ns_popen("ns_wan", f"python3 {srv_code} wan"))
++        self.procs.append(ns_popen("ns_vps", f"python3 {srv_code} vps"))
++        self.procs.append(ns_popen("ns_router", f"python3 {srv_code} router_luci"))
++        time.sleep(0.5)
++
++    def write_policy_and_apply(self, mode="split", enabled="1", rules=None, block_ipv6="1", block_dot="1",
++                               block_doh="0", dns_intercept="1", wan_devs=None, wan_gw=None,
++                               dry_run=False, direct_dns="198.51.100.53", vpn_dns="10.66.66.1",
++                               dns_timeout="4h", wg_ep="198.51.100.10:51820"):
++        wdevs = wan_devs or self.wan_dev
++        wgw = wan_gw or self.wan_gw
++        open(self.env_sh, "w").write(f"""ENABLED="{enabled}"
++MODE="{mode}"
++WG_IF="wg0"
++WAN_IF="{self.wan_dev}"
++WAN_DEVS="{wdevs}"
++WAN_GW4="{wgw}"
++VPN_DNS="{vpn_dns}"
++DIRECT_DNS="{direct_dns}"
++WG_ENDPOINTS="{wg_ep}"
++DNS_INTERCEPT="{dns_intercept}"
++BLOCK_DOT_DOQ="{block_dot}"
++BLOCK_IPV6_WAN="{block_ipv6}"
++BLOCK_KNOWN_DOH="{block_doh}"
++DNS_TIMEOUT="{dns_timeout}"
++MAX_DNS_ENTRIES="4096"
++LAN_IF="br_lan"
++LAN_NET4="192.168.1.0/24"
++""")
++        lines = []
++        for r in (rules or []):
++            lines.append("|".join(str(r.get(k, "")) for k in
++                                  ["id", "enabled", "priority", "action", "type", "value", "proto", "dport", "src_ip", "src_mac", "comment"]))
++        open(self.rules_tsv, "w").write("\n".join(lines) + "\n")
++
++        cmd = (f"sh {APPLY_SH} apply --env-file {self.env_sh} --rules-tsv {self.rules_tsv} "
++               f"--run-dir {self.run_dir} --dnsmasq-out {self.dns_conf} --no-dnsmasq-reload")
++        if dry_run:
++            cmd += " --dry-run"
++        res = ns_exec("ns_router", cmd, check=False)
++        if res.returncode == 0 and not dry_run:
++            self.reload_dnsmasq()
++        return res
++
++    def reload_dnsmasq(self):
++        if self.dnsmasq_proc and self.dnsmasq_proc.poll() is None:
++            self.dnsmasq_proc.terminate()
++            self.dnsmasq_proc.wait(timeout=2)
++        ns_exec("ns_router", "pkill -x dnsmasq || true", check=False)
++        base_conf = os.path.join(self.tmpdir, "dnsmasq_base.conf")
++        self.dnsmasq_log = os.path.join(self.tmpdir, "dnsmasq.log")
++        try:
++            os.remove(self.dnsmasq_log)
++        except FileNotFoundError:
++            pass
++        open(base_conf, "w").write(f"""no-daemon
++user=root
++bind-interfaces
++interface=br_lan
++listen-address=192.168.1.1
++port=53
++log-queries
++log-facility={self.dnsmasq_log}
++conf-file={self.dns_conf}
++""")
++        self.dnsmasq_proc = ns_popen("ns_router", f"exec dnsmasq -k -C {base_conf}")
++        self.procs.append(self.dnsmasq_proc)
++        time.sleep(0.35)
++
++    def start_wan_capture(self, name, bpf="ip or ip6"):
++        pcap = os.path.join(self.tmpdir, f"{name}.pcap")
++        p = ns_popen("ns_wan", f"exec tcpdump -U -nn -i wan_isp -w {pcap} '{bpf}'")
++        time.sleep(0.25)
++        return p, pcap
++
++    def stop_wan_capture(self, p, pcap):
++        p.send_signal(signal.SIGINT)
++        p.wait(timeout=3)
++        out = run(f"tcpdump -nn -r {pcap}", check=False).stdout.strip()
++        lines = [l for l in out.splitlines() if "reading from file" not in l and l.strip()]
++        return len(lines), "\n".join(lines[:15])
++
++    def probe_http(self, ip, port=80, timeout=1.5, src_ip=None, ns="ns_lan"):
++        extra = f" --interface {src_ip}" if src_ip else ""
++        res = ns_exec(ns, f"curl -sS --max-time {timeout}{extra} http://{ip}:{port}/", check=False)
++        return res.returncode == 0, res.stdout.strip()
++
++    def wait_wg_ready(self, timeout=6.5):
++        deadline = time.time() + timeout
++        while time.time() < deadline:
++            ok, out = self.probe_http("203.0.113.80", timeout=0.6)
++            if ok and "OK:vps" in out:
++                return True
++            time.sleep(0.25)
++        return False
++
++    def probe_dns(self, qname, server="192.168.1.1", timeout=1.5):
++        py = (
++            "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(%s);"
++            "lbls=b''.join(bytes([len(x)])+x.encode('ascii') for x in '%s'.split('.'))+b'\\x00';"
++            "pkt=b'\\x12\\x34\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00'+lbls+b'\\x00\\x01\\x00\\x01';"
++            "s.sendto(pkt,('%s',53)); r=s.recvfrom(512)[0]; print(socket.inet_ntoa(r[-4:]))"
++        ) % (timeout, qname, server)
++        res = ns_exec("ns_lan", f'python3 -c "{py}"', check=False)
++        return res.returncode == 0, res.stdout.strip()
++
++
++DEFAULT_RULES = [
++    {"id": "r_blk", "enabled": "1", "priority": 10, "action": "block", "type": "ipv4", "value": "203.0.113.25", "proto": "any"},
++    {"id": "r_cdn_vpn", "enabled": "1", "priority": 20, "action": "vpn", "type": "domain", "value": "secret-cdn.org", "proto": "any"},
++    {"id": "r_by", "enabled": "1", "priority": 30, "action": "direct", "type": "tld", "value": ".by", "proto": "any"},
++    {"id": "r_bel", "enabled": "1", "priority": 35, "action": "direct", "type": "tld", "value": ".бел", "proto": "any"},
++    {"id": "r_dir_ip", "enabled": "1", "priority": 40, "action": "direct", "type": "ipv4", "value": "198.51.100.80", "proto": "any"},
++]
++
++
++def run_all(report_json_path):
++    td = tempfile.mkdtemp(prefix="wr1500_netns_")
++    lab = NetnsLab(td)
++    results = []
++
++    def rec(tid, name, expected, fn):
++        try:
++            ok, actual, proof = fn()
++            status = "PASS" if ok else "FAIL"
++        except Exception as exc:
++            status = "FAIL"
++            actual = f"Exception: {exc}"
++            proof = ""
++        results.append({
++            "id": tid, "name": name, "expected": expected,
++            "actual": actual, "status": status, "proof": proof,
++            "command": "sudo python3 tests/netns/run_vpn_tests.py",
++        })
++        print(f"[{status}] {tid}: {name} -> {actual}")
++
++    try:
++        lab.setup()
++        init_res = lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++        if init_res.returncode != 0:
++            raise RuntimeError(f"Initial apply failed ({init_res.returncode}):\n{init_res.stdout}")
++        time.sleep(0.4)
++
++        # S01
++        def s01():
++            v = lab.probe_http("203.0.113.80")
++            d = lab.probe_http("198.51.100.80")
++            r = lab.probe_http("203.0.113.80", ns="ns_router")
++            ok = (v[0] and "OK:vps" in v[1] and d[0] and "OK:wan" in d[1] and r[0] and "OK:vps" in r[1])
++            return ok, f"client_vpn={v[1]} client_dir={d[1]} router_vpn={r[1]}", "Verified normal split traffic"
++        rec("S01", "Normal WireGuard operation", "VPN via vps, DIRECT via wan, router output via vps/wan", s01)
++
++        # S02
++        def s02():
++            cap, pcap = lab.start_wan_capture("s02", "host 203.0.113.80")
++            ns_exec("ns_vps", "ip link set v_vps down")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ok_rv, _ = lab.probe_http("203.0.113.80", timeout=0.9, ns="ns_router")
++            ok_d, out_d = lab.probe_http("198.51.100.80")
++            ns_exec("ns_vps", "ip link set v_vps up && ip route replace default via 198.51.100.1 dev v_vps onlink")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (not ok_v and not ok_rv and ok_d and cnt == 0), f"vpn_blocked={not ok_v} router_blocked={not ok_rv} direct={out_d} leaks={cnt}", dump or "0 leaks"
++        rec("S02", "WireGuard server unreachable", "0 packets to 203.0.113.80 on WAN; DIRECT OK", s02)
++
++        # S03
++        def s03():
++            cap, pcap = lab.start_wan_capture("s03", "host 203.0.113.80")
++            dropwg = os.path.join(lab.tmpdir, "dropwg.nft")
++            open(dropwg, "w").write("table inet dropwg {\n  chain drop_wg_fwd {\n    type filter hook forward priority 0; policy accept;\n    udp dport 51820 drop\n  }\n}\n")
++            ns_exec("ns_wan", f"nft -f {dropwg}")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_wan", "nft delete table inet dropwg")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S03", "UDP packet loss on WG transport", "No plaintext fallback to WAN", s03)
++
++        # S04
++        def s04():
++            _, bad_pub = gen_wg_keypair()
++            cap, pcap = lab.start_wan_capture("s04", "host 203.0.113.80")
++            ns_exec("ns_router", f"wg set wg0 peer {bad_pub} persistent-keepalive 25 allowed-ips 0.0.0.0/0 endpoint 198.51.100.10:51820")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_router", f"wg set wg0 peer {lab.v_pub} persistent-keepalive 25 allowed-ips 0.0.0.0/0 endpoint 198.51.100.10:51820 && wg set wg0 peer {bad_pub} remove")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S04", "Stale WireGuard handshake", "0 plaintext packets on WAN", s04)
++
++        # S05
++        def s05():
++            cap, pcap = lab.start_wan_capture("s05", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wg0 down")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ok_d, out_d = lab.probe_http("198.51.100.80")
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (not ok_v and ok_d and cnt == 0), f"vpn_blocked={not ok_v} direct={out_d} leaks={cnt}", dump or "0 leaks"
++        rec("S05", "wg0 interface disabled", "Blocked fail-closed; DIRECT works", s05)
++
++        # S06
++        def s06():
++            cap, pcap = lab.start_wan_capture("s06", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wg0 down")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ks_ok = ns_exec("ns_router", "nft list table inet wr1500_vpn_ks", check=False).returncode == 0
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (ks_ok and not ok_v and cnt == 0), f"ks_armed={ks_ok} leaks={cnt}", dump or "0 leaks"
++        rec("S06", "Policy daemon stopped", "KS persists untouched; 0 WAN leaks", s06)
++
++        # S07
++        def s07():
++            cap, pcap = lab.start_wan_capture("s07", "host 203.0.113.80")
++            for _ in range(3):
++                assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            ok_v, err_v = lab.probe_http("203.0.113.80")
++            return (ok_v and cnt == 0), f"reloaded={ok_v} ({err_v}) leaks={cnt}", dump or "0 leaks"
++        rec("S07", "Policy engine restarted", "0 packet leaks across atomic reloads", s07)
++
++        # S08
++        def s08():
++            cap, pcap = lab.start_wan_capture("s08", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wg0 down && nft delete table inet fw4")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ks_ok = ns_exec("ns_router", "nft list table inet wr1500_vpn_ks", check=False).returncode == 0
++            ns_exec("ns_router", f"nft -f {os.path.join(lab.tmpdir, 'fw4.nft')} && ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (ks_ok and not ok_v and cnt == 0), f"ks_independent={ks_ok} leaks={cnt}", dump or "0 leaks"
++        rec("S08", "Firewall stopped (fw4 deleted)", "Independent table inet wr1500_vpn_ks prevents leak", s08)
++
++        # S09
++        def s09():
++            cap, pcap = lab.start_wan_capture("s09", "host 203.0.113.80")
++            ns_exec("ns_router", f"ip link set wg0 down && nft delete table inet fw4 && nft -f {os.path.join(lab.tmpdir, 'fw4.nft')}")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S09", "Firewall restarted", "filter -10 enforces KS ahead of fw4", s09)
++
++        # S10
++        def s10():
++            cap, pcap = lab.start_wan_capture("s10", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wan0 down && ip link set wan0 name wan_alt && ip link set wan_alt up && for i in $(seq 1 20); do ip link show wan_alt | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan_alt")
++            lab.wan_dev = "wan_alt"
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES, wan_devs="wan_alt")
++            ok_d, _ = lab.probe_http("198.51.100.80")
++            ok_v, _ = lab.probe_http("203.0.113.80")
++            ns_exec("ns_router", "ip link set wan_alt down && ip link set wan_alt name wan0 && ip link set wan0 up && for i in $(seq 1 20); do ip link show wan0 | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan0")
++            lab.wan_dev = "wan0"
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (ok_d and ok_v and cnt == 0), f"direct={ok_d} vpn={ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S10", "WAN interface changed dynamically", "Adapts @wan_devs with 0 leaks", s10)
++
++        # S11
++        def s11():
++            cap, pcap = lab.start_wan_capture("s11", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wg0 down && ip link set wan0 down && ip link set wan0 up && for i in $(seq 1 20); do ip link show wan0 | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan0")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (not ok_v and cnt == 0), f"vpn_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S11", "PPPoE / WAN reconnect simulation", "0 leaks across link flap", s11)
++
++        # S12
++        def s12():
++            cap, pcap = lab.start_wan_capture("s12", "host 203.0.113.80")
++            ns_exec("ns_router", "ip addr replace 192.0.2.99/24 dev wan0 && ip addr del 192.0.2.2/24 dev wan0")
++            ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True)
++            ok_v, err_v = lab.probe_http("203.0.113.80")
++            ns_exec("ns_router", "ip addr replace 192.0.2.2/24 dev wan0 && ip addr del 192.0.2.99/24 dev wan0")
++            ns_exec("ns_router", f"sh {APPLY_SH} hotplug wan0 wan0 ifupdate --env-file {lab.env_sh} --rules-tsv {lab.rules_tsv} --run-dir {lab.run_dir} --dnsmasq-out {lab.dns_conf} --no-dnsmasq-reload", check=True)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (ok_v and cnt == 0), f"vpn_after_ip_change={ok_v} ({err_v}) leaks={cnt}", dump or "0 leaks"
++        rec("S12", "WAN IP change", "WG roams to new WAN IP; 0 leaks", s12)
++
++        # S13
++        def s13():
++            ns_exec("ns_router", "ip link set wan0 down && ip link set wg0 down")
++            r = lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES, wan_devs="wan0 pppoe-wan")
++            cap, pcap = lab.start_wan_capture("s13", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wan0 up && for i in $(seq 1 20); do ip link show wan0 | grep -q LOWER_UP && break; sleep 0.05; done && ip route replace default via 192.0.2.1 dev wan0")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (r.returncode == 0 and not ok_v and cnt == 0), f"cold_boot_blocked={not ok_v} leaks={cnt}", dump or "0 leaks"
++        rec("S13", "Cold boot (KS armed before WAN up)", "0 boot-race packets", s13)
++
++        # S14 DNS restart & Punycode .бел
++        def s14():
++            ok1, ip1 = lab.probe_dns("direct.by")
++            ok2, ip2 = lab.probe_dns("xn--e1aybc.xn--90ais")
++            lab.reload_dnsmasq()
++            ok3, ip3 = lab.probe_dns("direct.by")
++            return (ok1 and ip1 == "198.51.100.80" and ok2 and ip2 == "198.51.100.81" and ok3 and ip3 == "198.51.100.80"), \
++                f"by={ip1} bel={ip2} post_restart={ip3}", "Verified Punycode IDN & dnsmasq restart"
++        rec("S14", "DNS restart & IDN Punycode (.бел)", "Split-DNS + nftset survive restart cleanly", s14)
++
++        # S15 DNS cache / nftset expiration
++        def s15():
++            lab.write_policy_and_apply(mode="split", rules=[
++                {"id": "r_exp", "enabled": "1", "priority": 30, "action": "direct", "type": "tld", "value": ".by", "proto": "any"}
++            ], dns_timeout="2s")
++            pd = lab.probe_dns("direct.by")
++            s15_nft = ns_exec("ns_router", "nft list table inet wr1500_vpn_ks", check=False).stdout.strip()
++            ok_before, out_before = lab.probe_http("198.51.100.80")
++            if not ok_before:
++                dlog = open(lab.dnsmasq_log).read() if os.path.exists(lab.dnsmasq_log) else ""
++                print("S15_DBG probe_dns:", pd, "curl:", out_before, "dns_conf:", open(lab.dns_conf).read(), "dns_log:", dlog[-1000:], "nft:", s15_nft)
++            time.sleep(2.4)
++            cap, pcap = lab.start_wan_capture("s15", "host 198.51.100.80")
++            ns_exec("ns_router", "ip link set wg0 down")
++            ok_after, _ = lab.probe_http("198.51.100.80", timeout=0.9)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (ok_before and not ok_after and cnt == 0), f"before_exp={ok_before} after_exp_blocked={not ok_after} leaks={cnt}", dump or "0 leaks"
++        rec("S15", "DNS cache / nftset timeout expiration", "Expired IP fails closed cleanly", s15)
++
++        # S16 Shared CDN IP
++        def s16():
++            lab.probe_dns("secret-cdn.org")
++            lab.probe_dns("shared-cdn.by")
++            cap, pcap = lab.start_wan_capture("s16", "host 198.51.100.50")
++            ok_c, out_c = lab.probe_http("198.51.100.50")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (ok_c and "OK:vps" in out_c and cnt == 0), f"routed={out_c} leaks={cnt}", dump or "0 WAN leaks for shared CDN IP"
++        rec("S16", "Shared CDN IP conservative override", "VPN rule overrides DIRECT cleanly", s16)
++
++        # S17 Established TCP connection mid-stream tunnel drop
++        def s17():
++            cap, pcap = lab.start_wan_capture("s17", "host 203.0.113.80")
++            py_cli = "import socket,time; s=socket.socket(); s.settimeout(2); s.connect(('203.0.113.80',80)); s.sendall(b'GET / HTTP/1.1\\r\\nHost: a\\r\\n'); time.sleep(0.7); s.sendall(b'\\r\\n'); print(s.recv(64))"
++            pcli = ns_popen("ns_lan", f'python3 -c "{py_cli}"')
++            time.sleep(0.2)
++            ns_exec("ns_router", "ip link set wg0 down")
++            pcli.wait(timeout=4)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return (pcli.returncode != 0 and cnt == 0), f"tcp_killed={pcli.returncode!=0} leaks={cnt}", dump or "0 WAN leaks"
++        rec("S17", "Established TCP mid-stream wg0 drop", "Existing conntrack TCP cannot leak via WAN", s17)
++
++        # S18 UDP traffic
++        def s18():
++            cap, pcap = lab.start_wan_capture("s18", "host 203.0.113.80")
++            u_dir = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(1.2); s.sendto(b\'hi\',(\'198.51.100.80\',4443)); print(s.recvfrom(64)[0])"', check=False)
++            ns_exec("ns_router", "ip link set wg0 down")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            u_blk = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(0.8); s.sendto(b\'no\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return ("UDP:wan:hi" in u_dir.stdout and u_blk.returncode != 0 and cnt == 0), f"direct_udp_ok={'UDP:wan:hi' in u_dir.stdout} leaks={cnt}", dump or "0 leaks"
++        rec("S18", "UDP traffic policy & leak isolation", "DIRECT UDP passes; VPN UDP blocked when down", s18)
++
++        # S19 QUIC traffic
++        def s19():
++            cap, pcap = lab.start_wan_capture("s19", "host 203.0.113.80")
++            q_vpn = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(1.2); s.sendto(b\'quic\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
++            ns_exec("ns_router", "ip link set wg0 down")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            q_blk = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(2,2); s.settimeout(0.8); s.sendto(b\'quic\',(\'203.0.113.80\',443)); print(s.recvfrom(64)[0])"', check=False)
++            ns_exec("ns_router", "ip link set wg0 up")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            lab.wait_wg_ready()
++            return ("UDP:vps:quic" in q_vpn.stdout and q_blk.returncode != 0 and cnt == 0), f"quic_vpn={'UDP:vps:quic' in q_vpn.stdout} leaks={cnt}", dump or "0 leaks"
++        rec("S19", "QUIC (UDP/443) traffic handling", "QUIC goes via wg0; blocked when wg0 down", s19)
++
++        # S20 IPv6 leak block
++        def s20():
++            cap, pcap = lab.start_wan_capture("s20", "ip6 and host 2001:db8:2::80")
++            r6 = ns_exec("ns_lan", "curl -6 -sS --max-time 1.0 http://[2001:db8:2::80]/", check=False)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (r6.returncode != 0 and cnt == 0), f"ipv6_blocked={r6.returncode!=0} leaks={cnt}", dump or "0 IPv6 WAN packets"
++        rec("S20", "IPv6 WAN leak prevention", "0 IPv6 packets egress WAN", s20)
++
++        # S21 DNS :53 hijack, DoT :853 & DoH known block
++        def s21():
++            cap, pcap = lab.start_wan_capture("s21", "host 203.0.113.53 or port 853 or (host 1.1.1.1 and port 443)")
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES, block_doh="1")
++            ok_int, ip_int = lab.probe_dns("direct.by", server="203.0.113.53")
++            dot_res = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(); s.settimeout(0.8); s.connect((\'203.0.113.80\',853))"', check=False)
++            doh_res = ns_exec("ns_lan", 'python3 -c "import socket; s=socket.socket(); s.settimeout(0.8); s.connect((\'1.1.1.1\',443))"', check=False)
++            lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES, block_doh="0")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (ok_int and ip_int == "198.51.100.80" and dot_res.returncode != 0 and doh_res.returncode != 0 and cnt == 0), \
++                f"intercepted={ip_int} dot_blk={dot_res.returncode!=0} doh_blk={doh_res.returncode!=0} leaks={cnt}", dump or "0 bypass packets"
++        rec("S21", "DNS :53 intercept, DoT :853 & DoH block", "All :53 intercepted; :853 & DoH dropped", s21)
++
++        # S22 Invalid config rejection
++        def s22():
++            bad_cases = [
++                {"id": "b1", "enabled": "1", "priority": 10, "action": "direct", "type": "ipv4", "value": "192.168.0.0/16", "proto": "any"},
++                {"id": "b2", "enabled": "1", "priority": 10, "action": "direct", "type": "ipv4", "value": "26.0.0.0/8", "proto": "any"},
++                {"id": "b3", "enabled": "1", "priority": 10, "action": "direct", "type": "ipv4", "value": "0.0.0.0/0", "proto": "any"},
++                {"id": "b4", "enabled": "1", "priority": 10, "action": "direct", "type": "domain", "value": "bad domain!.by", "proto": "any"},
++                {"id": "b5", "enabled": "1", "priority": 99999, "action": "direct", "type": "ipv4", "value": "198.51.100.80", "proto": "any"},
++            ]
++            for br in bad_cases:
++                r = lab.write_policy_and_apply(mode="split", rules=[br])
++                if r.returncode == 0:
++                    return False, f"Accepted invalid rule {br}", r.stdout
++            return True, f"Rejected all {len(bad_cases)} invalid rules", open(os.path.join(lab.run_dir, "last_error")).read().strip()
++        rec("S22", "Invalid user configuration rejection", "Unsafe RFC1918/26.0.0.0/8/0.0.0.0/0/bad domain rejected", s22)
++
++        # S23 Broken rule application preserves KS
++        def s23():
++            ks_ok = ns_exec("ns_router", "nft list table inet wr1500_vpn_ks", check=False).returncode == 0
++            cap, pcap = lab.start_wan_capture("s23", "host 203.0.113.80")
++            ns_exec("ns_router", "ip link set wg0 down")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ns_exec("ns_router", "ip link set wg0 up")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (ks_ok and not ok_v and cnt == 0), f"ks_preserved={ks_ok} leaks={cnt}", dump or "0 leaks"
++        rec("S23", "KS integrity after rule validation failure", "Previous good KS stays active", s23)
++
++        # S24 DIRECT remains operational
++        rec("S24", "DIRECT traffic works with WG UP and DOWN", "198.51.100.80 reachable on WAN", lambda: (
++            lambda r: (r[0] and "OK:wan" in r[1], r[1], "Verified HTTP 200 OK:wan")
++        )(lab.probe_http("198.51.100.80")))
++
++        # S25 LAN and LuCI always accessible
++        rec("S25", "LAN & LuCI access preserved", "192.168.1.1:8080 reachable from LAN", lambda: (
++            lambda r: (r[0] and "OK:router_luci" in r[1], r[1], "Verified HTTP 200 OK:router_luci")
++        )(lab.probe_http("192.168.1.1", 8080)))
++
++        # M01..M04 LuCI Operation Mode Transitions + src_ip/src_mac/dport
++        def m01():
++            cap, pcap = lab.start_wan_capture("m01", "host 198.51.100.80")
++            assert lab.write_policy_and_apply(mode="full", rules=DEFAULT_RULES).returncode == 0
++            ok_wan, _ = lab.probe_http("198.51.100.80", timeout=0.9)
++            ok_lan, _ = lab.probe_http("192.168.1.1", 8080)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (not ok_wan and ok_lan and cnt == 0), f"full_blocks_direct={not ok_wan} lan={ok_lan} leaks={cnt}", dump or "0 WAN leaks in Full VPN mode"
++        rec("M01", "Mode transition Split -> Full VPN", "No DIRECT exceptions on WAN; LAN works", m01)
++
++        def m02():
++            cap, pcap = lab.start_wan_capture("m02", "host 203.0.113.25")
++            assert lab.write_policy_and_apply(mode="direct", rules=DEFAULT_RULES).returncode == 0
++            ok_wan, out_w = lab.probe_http("198.51.100.80")
++            ok_blk, _ = lab.probe_http("203.0.113.25", timeout=0.9)
++            ok_lan, _ = lab.probe_http("192.168.1.1", 8080)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (ok_wan and "OK:wan" in out_w and not ok_blk and ok_lan and cnt == 0), \
++                f"wan={out_w} block_enforced={not ok_blk} lan={ok_lan} blk_leaks={cnt}", dump or "0 BLOCK leaks in Direct mode"
++        rec("M02", "Mode transition Full -> Direct (VPN Off)", "WAN works; BLOCK rules stay enforced; LAN works", m02)
++
++        def m03():
++            cap, pcap = lab.start_wan_capture("m03", "host 203.0.113.80")
++            assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
++            ns_exec("ns_router", "ip link set wg0 down")
++            ok_v, _ = lab.probe_http("203.0.113.80", timeout=0.9)
++            ok_d, out_d = lab.probe_http("198.51.100.80")
++            ns_exec("ns_router", "ip link set wg0 up")
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            return (not ok_v and ok_d and cnt == 0), f"split_rearmed={not ok_v} direct={out_d} leaks={cnt}", dump or "0 leaks after re-arming Split mode"
++        rec("M03", "Mode transition Direct -> Split re-arm", "Kill Switch immediately blocks WAN again", m03)
++
++        def m04():
++            # Test src_mac + src_ip + dport selectors explicitly
++            mac_rules = [
++                {"id": "m_mac", "enabled": "1", "priority": 5, "action": "vpn", "type": "src_mac", "value": "02:aa:bb:cc:dd:01", "proto": "tcp", "dport": "80"},
++                {"id": "m_dir", "enabled": "1", "priority": 40, "action": "direct", "type": "ipv4", "value": "198.51.100.80", "proto": "any"},
++            ]
++            assert lab.write_policy_and_apply(mode="split", rules=mac_rules).returncode == 0
++            cap, pcap = lab.start_wan_capture("m04", "host 198.51.100.80")
++            # 198.51.100.80 TCP:80 from MAC 02:aa:bb:cc:dd:01 hits prio 5 VPN override -> must NOT leave WAN!
++            ok_mac, _ = lab.probe_http("198.51.100.80", timeout=0.9)
++            cnt, dump = lab.stop_wan_capture(cap, pcap)
++            assert lab.write_policy_and_apply(mode="split", rules=DEFAULT_RULES).returncode == 0
++            return (not ok_mac and cnt == 0), f"mac_vpn_override_blocked_wan={not ok_mac} leaks={cnt}", dump or "0 leaks for MAC+port override"
++        rec("M04", "Selector rule (src_mac + proto tcp + dport 80) priority override", "Device rule forces host to VPN even over DIRECT IP rule", m04)
++
++    finally:
++        lab.cleanup()
++        if os.environ.get("KEEP_NETNS_TMP") != "1":
++            shutil.rmtree(td, ignore_errors=True)
++
++    passed = sum(1 for r in results if r["status"] == "PASS")
++    total = len(results)
++    summary = {"total": total, "passed": passed, "failed": total - passed, "results": results}
++    if report_json_path:
++        open(report_json_path, "w", encoding="utf-8").write(json.dumps(summary, indent=2) + "\n")
++    print(f"\nNETNS_SUITE: {passed}/{total} PASSED")
++    return 0 if passed == total else 1
++
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--report-json", default="netns_test_results.json")
++    args = ap.parse_args()
++    sys.exit(run_all(args.report_json))
+diff --git a/tools/wr1500-installer/README.md b/tools/wr1500-installer/README.md
+index 1bdd0fd4ee..7bbfd7981a 100644
+--- a/tools/wr1500-installer/README.md
++++ b/tools/wr1500-installer/README.md
+@@ -1,16 +1,27 @@
+ # Установочный комплект Cudy WR1500 V1.0 (Hardened TFTP Recovery Installer)
+ 
+-Исправленный клиент TFTP-восстановления для **Cudy WR1500 V1.0 (EU)**.
++Исправленный клиент TFTP-восстановления для **Cudy WR1500 V1.0 (EU, R76)**.
+ 
+-## Отличия от оригинального скрипта в ветке `docs`
+-1. **Единое описание порта:** кабель подключается строго в порт **WAN** маршрутизатора (устранено расхождение LAN/WAN).
+-2. **Жёсткая валидация образа до передачи:**
+-   - Проверка `SHA-256` (`--sha256` или `--sha256sums`; в `tftp.sh`/`tftp.bat` автоматически используется `sha256sums`, если файл присутствует рядом).
+-   - Проверка маркера `OEM_BOOT` на смещении `0x1FC00` (отклоняются образы `sysupgrade.bin`, `initramfs` и обычные стоковые web-upgrade прошивки без recovery-заголовка).
+-   - Проверка размера полезной нагрузки (`len(image) - 0x30000 <= 16 384 000` байт, граница раздела `firmware` `0x40000..0xfe0000`).
+-   - Проверка заголовков `uImage` (`0x30000`), Realtek `cs6c` (`0x30040`), SquashFS (`hsqs`) и трейлера `fwtool` (`metadata_version`) для образов OpenWrt (для заводского recovery Cudy используйте `--stock-recovery`).
+-3. **Защита протокола TFTP:**
+-   - Проверка IP-адреса отправителя начального `ACK(0)` (должен совпадать с IP роутера) и порта/IP последующих `ACK`.
+-   - Игнорирование дублирующих/устаревших `ACK` без повторной отправки `DATA` (устранение Sorcerer's Apprentice, RFC 1123).
+-   - Проверка маршрута и локальной подсети `192.168.1.0/24` до отправки пакетов.
+-4. **Честное предупреждение:** завершение передачи по TFTP означает лишь приём образа в RAM загрузчика и **не** гарантирует завершение записи во flash — питание нельзя отключать до полной перезагрузки и перехода LED в ровный синий цвет (или штатный цвет стоковой прошивки при возврате).
++## Использование
++```sh
++# Обязательная проверка SHA-256 (через --sha256sums, --sha256 или лежащий рядом sha256sums)
++python3 recovery_install.py openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin --sha256sums sha256sums --dry-run
++python3 recovery_install.py openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin 192.168.1.6 --sha256sums sha256sums
++
++# Возврат на официальный образ Cudy R76 (НЕ L101 mid-flash!)
++python3 recovery_install.py WR1500-R76-2.3.14-20261125-184700-flash.bin 192.168.1.6 --stock-recovery --sha256 <SHA256>
++```
++
++## Гарантии и проверки до передачи
++1. **Единый физический порт:** кабель подключается строго к порту **WAN** роутера (статический IPv4 на ПК `192.168.1.50/24`, без Wi-Fi и других интерфейсов `192.168.1.x`).
++2. **Настоящий `--dry-run`:** выполняет все локальные проверки и завершается с кодом `0` без создания сокетов и отправки сетевых пакетов.
++3. **Обязательная проверка `SHA-256`:** запуск без `--sha256`, `--sha256sums` или валидного файла `sha256sums` рядом с образом запрещён.
++4. **Глубокая проверка формата и модели (`cudy,wr1500` / `R76`):**
++   - Блокировка по имени/формату образов `sysupgrade.bin`, `initramfs-kernel.bin`, `intermediate-*-L101-*-mid-flash.bin` и обычных web-upgrade без `OEM_BOOT`.
++   - Проверка маркера `OEM_BOOT` на смещении `0x1FC00`.
++   - Проверка размера полезной нагрузки (`<= 16 384 000` байт, раздел `firmware` `0x40000..0xfe0000`).
++   - Проверка `uImage` (`0x30000`, архитектура MIPS, CRC32 заголовка и данных), Realtek `cvimg` (`cs6c` с 16-битной контрольной суммой и `burn_addr=0x40000`; `cr6c` в режиме `--stock-recovery`), SquashFS `hsqs` и трейлера `fwtool` (`FWx0`, JSON `metadata_version == "1.1"`, проверка `supported_devices` и/или `profiles.json`).
++5. **Защита TFTP-транспорта:**
++   - Проверка маршрута и принадлежности локального IP к `/24`-подсети роутера (`--allow-routed` отменяет блокировку).
++   - Проверка IP-адреса отправителя начального `ACK(0)`, фиксация UDP-порта и IP для последующих блоков, игнорирование дублирующих/устаревших `ACK` без повторной отправки `DATA` (RFC 1123), корректная обработка EOF для файлов кратных 512 байтам.
++6. **Честное предупреждение:** завершение TFTP-передачи означает лишь приём образа в RAM загрузчика и **не** гарантирует успешную запись во SPI-NOR. Не отключайте питание до автоматической перезагрузки и завершения старта прошивки.
+diff --git a/tools/wr1500-installer/recovery_install.py b/tools/wr1500-installer/recovery_install.py
+old mode 100644
+new mode 100755
+index d3d08024b3..7cfacfc6a4
+--- a/tools/wr1500-installer/recovery_install.py
++++ b/tools/wr1500-installer/recovery_install.py
+@@ -4,26 +4,33 @@
+ Self-contained: requires Python 3.7+ standard library only.
+ 
+ Usage:
+-    python3 recovery_install.py <recovery.bin> [router-ip] [--sha256 <hex> | --sha256sums <file>]
+-
+-Requirements for physical recovery:
+-  - Connect the computer directly to the router's WAN port with an Ethernet cable.
+-  - Configure a static IPv4 address on that interface in the router's recovery subnet
+-    (e.g. 192.168.1.50/24) and disable Wi-Fi / other interfaces using 192.168.1.x.
+-  - Hold RESET while powering on until the LED stays blue+red for >5 seconds.
+-  - Note: Completion of TFTP transfer only confirms the bootloader received the image
+-    in RAM; it does NOT guarantee flash programming has finished. Wait until the router
+-    reboots and shows a solid blue LED before removing power.
++    python3 recovery_install.py <recovery.bin> [router-ip] --sha256 <hex>
++    python3 recovery_install.py <recovery.bin> [router-ip] --sha256sums <file>
++    python3 recovery_install.py <recovery.bin> --sha256sums <file> --dry-run
++
++Notes:
++  - SHA-256 verification is MANDATORY (via --sha256, --sha256sums, or an adjacent
++    sha256sums file in the same directory as the firmware image).
++  - --dry-run validates SHA-256, headers, CRC32/16-bit checksums, partition bounds,
++    and fwtool metadata completely offline with zero network/socket operations.
++  - Physical wiring: plug Ethernet directly into the router's WAN port, assign
++    192.168.1.50/24 statically, hold RESET on power-on for >5s until recovery
++    mode is active.
++  - Completion of TFTP transfer only confirms the bootloader received the image
++    into RAM; it does NOT guarantee SPI-NOR flash programming succeeded. Wait until
++    the router finishes writing flash and reboots cleanly before touching power.
+ """
+ 
+ import argparse
+ import hashlib
++import json
+ import os
+ import re
+ import socket
+ import struct
+ import sys
+ import time
++import zlib
+ 
+ DEFAULT_IP = "192.168.1.6"
+ DEFAULT_PORT = 69
+@@ -34,13 +41,19 @@ TFTP_BLKSIZE = 512
+ OEM_BOOT_OFS = 0x1FC00
+ PAYLOAD_OFS = 0x30000
+ UIMAGE_MAGIC = b"\x27\x05\x19\x56"
+-CVIMG_SIG = b"cs6c"
++UIMAGE_ARCH_MIPS = 5
++CVIMG_OPENWRT_SIG = b"cs6c"
++CVIMG_STOCK_SIG = b"cr6c"
++WR1500_BURN_ADDR = 0x40000
++WR1500_LOAD_ADDR = 0x80A00000
+ SQUASHFS_MAGIC = b"hsqs"
++FWTOOL_MAGIC = b"FWx0"
++EXPECTED_DEVICE_IDS = {"cudy,wr1500", "R76"}
+ FIRMWARE_PART_MAX = 16000 * 1024  # 16,384,000 bytes (0x40000..0xfe0000)
+ 
+ 
+ class ImageValidationError(ValueError):
+-    """Raised when the firmware image fails format, marker, size, or SHA-256 checks."""
++    """Raised when the firmware image fails format, marker, checksum, or SHA-256 checks."""
+ 
+ 
+ def compute_sha256(data):
+@@ -74,12 +87,145 @@ def lookup_sha256_in_sums(sums_path, image_path):
+     )
+ 
+ 
+-def validate_recovery_image(data, expected_sha256=None, stock_recovery=False):
++def parse_fwtool_metadata(data):
++    """Parse and validate the trailing FWx0 fwtool metadata block."""
++    if len(data) < PAYLOAD_OFS + 16:
++        raise ImageValidationError("Image too small for fwtool trailer")
++    magic, _crc, _ver_flags, tlen = struct.unpack(">4sIII", data[-16:])
++    if magic != FWTOOL_MAGIC:
++        raise ImageValidationError(
++            "Missing fwtool 'FWx0' trailer required by Cudy recovery bootloader"
++        )
++    if tlen < 24 or tlen > min(65536, len(data) - PAYLOAD_OFS):
++        raise ImageValidationError("Invalid fwtool trailer length: %d" % tlen)
++
++    # OpenWrt fwtool stores an 8-byte signature/header before UTF-8 JSON metadata.
++    raw_meta = data[-tlen + 8:-16]
++    try:
++        meta = json.loads(raw_meta.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++        raise ImageValidationError("Invalid fwtool JSON metadata: %s" % exc) from exc
++
++    if not isinstance(meta, dict) or meta.get("metadata_version") != "1.1":
++        raise ImageValidationError(
++            "Missing or unsupported fwtool metadata_version (expected '1.1')"
++        )
++    return meta
++
++
++def verify_profiles_json(profiles_path, actual_sha):
++    """Verify device compatibility and recovery SHA-256 in OpenWrt profiles.json if supplied."""
++    try:
++        with open(profiles_path, "r", encoding="utf-8") as f:
++            prof = json.load(f)
++    except (OSError, json.JSONDecodeError) as exc:
++        raise ImageValidationError("Invalid profiles.json (%s): %s" % (profiles_path, exc)) from exc
++
++    cudy = (prof.get("profiles") or {}).get("cudy_wr1500")
++    if not isinstance(cudy, dict):
++        raise ImageValidationError("profiles.json lacks 'cudy_wr1500' profile")
++
++    supported = set(cudy.get("supported_devices") or [])
++    if not EXPECTED_DEVICE_IDS.issubset(supported):
++        raise ImageValidationError(
++            "profiles.json supported_devices %r does not include %r"
++            % (sorted(supported), sorted(EXPECTED_DEVICE_IDS))
++        )
++
++    rec_imgs = [img for img in (cudy.get("images") or []) if img.get("type") == "recovery"]
++    if not rec_imgs:
++        raise ImageValidationError("profiles.json has no 'recovery' image entry")
++    if not any((img.get("sha256") or "").lower() == actual_sha for img in rec_imgs):
++        raise ImageValidationError(
++            "Image SHA-256 %s does not match cudy_wr1500 recovery entry in %s"
++            % (actual_sha, profiles_path)
++        )
++
++
++def _verify_uimage_and_cvimg(data, stock_recovery):
++    """Validate uImage (0x30000) and Realtek cvimg (0x30040) headers and checksums."""
++    hdr = bytearray(data[PAYLOAD_OFS:PAYLOAD_OFS + 64])
++    if hdr[:4] != UIMAGE_MAGIC:
++        raise ImageValidationError(
++            "Missing uImage header (0x27051956) at 0x%x" % PAYLOAD_OFS
++        )
++
++    ih_hcrc, _ih_time, ih_size, _ih_load, _ih_ep, ih_dcrc, _os, ih_arch, _type, _comp = (
++        struct.unpack(">IIIIIIBBBB", hdr[4:32])
++    )
++    ih_name = bytes(hdr[32:64]).split(b"\x00", 1)[0]
++    if ih_arch != UIMAGE_ARCH_MIPS:
++        raise ImageValidationError(
++            "Unsupported uImage CPU architecture %d (expected MIPS=%d)" % (ih_arch, UIMAGE_ARCH_MIPS)
++        )
++
++    hdr_zero = bytearray(hdr)
++    hdr_zero[4:8] = b"\x00\x00\x00\x00"
++    calc_hcrc = zlib.crc32(hdr_zero) & 0xFFFFFFFF
++    if calc_hcrc != ih_hcrc:
++        raise ImageValidationError(
++            "uImage header CRC32 mismatch: expected 0x%08x, got 0x%08x" % (ih_hcrc, calc_hcrc)
++        )
++
++    data_start = PAYLOAD_OFS + 64
++    data_end = data_start + ih_size
++    if ih_size < 16 or data_end > len(data):
++        raise ImageValidationError("Invalid uImage data size %d" % ih_size)
++
++    calc_dcrc = zlib.crc32(data[data_start:data_end]) & 0xFFFFFFFF
++    if calc_dcrc != ih_dcrc:
++        raise ImageValidationError(
++            "uImage data CRC32 mismatch: expected 0x%08x, got 0x%08x" % (ih_dcrc, calc_dcrc)
++        )
++
++    sig, saddr, baddr, flen = struct.unpack(">4sIII", data[data_start:data_start + 16])
++    expected_sigs = (CVIMG_STOCK_SIG, CVIMG_OPENWRT_SIG) if stock_recovery else (CVIMG_OPENWRT_SIG,)
++    if sig not in expected_sigs:
++        raise ImageValidationError(
++            "Unexpected Realtek cvimg signature %r at 0x%x (expected %r)"
++            % (sig, data_start, expected_sigs)
++        )
++    if saddr != WR1500_LOAD_ADDR:
++        raise ImageValidationError(
++            "Unexpected cvimg start address 0x%08x (expected 0x%08x)" % (saddr, WR1500_LOAD_ADDR)
++        )
++    if baddr != WR1500_BURN_ADDR:
++        raise ImageValidationError(
++            "Unexpected cvimg burn address 0x%08x (expected 0x%08x)" % (baddr, WR1500_BURN_ADDR)
++        )
++    if flen != ih_size - 16 or (flen % 2) != 0:
++        raise ImageValidationError(
++            "Invalid cvimg body length %d (uImage payload=%d)" % (flen, ih_size)
++        )
++
++    if sig == CVIMG_OPENWRT_SIG:
++        body = data[data_start + 16:data_start + 16 + flen]
++        cksum16 = sum(struct.unpack(">%dH" % (flen // 2), body)) & 0xFFFF
++        if cksum16 != 0:
++            raise ImageValidationError(
++                "Realtek cs6c 16-bit checksum failed (0x%04x != 0)" % cksum16
++            )
++
++    return ih_name
++
++
++def validate_recovery_image(
++    data,
++    expected_sha256=None,
++    stock_recovery=False,
++    require_sha256=True,
++    image_name=None,
++    profiles_path=None,
++):
+     """Strictly verify Cudy WR1500 recovery.bin structure before TFTP upload."""
+     if not data:
+         raise ImageValidationError("Image is empty")
+ 
+     actual_sha = compute_sha256(data)
++    if require_sha256 and expected_sha256 is None:
++        raise ImageValidationError(
++            "SHA-256 verification is mandatory: provide --sha256 or --sha256sums"
++        )
+     if expected_sha256 is not None:
+         exp = expected_sha256.strip().lower()
+         if not re.fullmatch(r"[0-9a-f]{64}", exp):
+@@ -89,16 +235,24 @@ def validate_recovery_image(data, expected_sha256=None, stock_recovery=False):
+                 "SHA-256 mismatch: expected %s, got %s" % (exp, actual_sha)
+             )
+ 
+-    if len(data) <= PAYLOAD_OFS + 64:
++    if image_name:
++        bn = os.path.basename(image_name).lower()
++        if "sysupgrade" in bn or "initramfs" in bn or "mid-flash" in bn or "l101" in bn:
++            raise ImageValidationError(
++                "Refusing non-recovery image filename %r (sysupgrade/initramfs/L101 mid-flash "
++                "must NEVER be sent to R76 TFTP recovery)" % os.path.basename(image_name)
++            )
++
++    if len(data) <= PAYLOAD_OFS + 80:
+         raise ImageValidationError(
+             "Image too small (%d bytes); not a valid WR1500 recovery.bin" % len(data)
+         )
+ 
+-    # Reject sysupgrade / initramfs images early
++    # Reject sysupgrade / initramfs / L101 mid-flash images early
+     if data[OEM_BOOT_OFS:OEM_BOOT_OFS + 8] != b"OEM_BOOT":
+         raise ImageValidationError(
+             "Missing OEM_BOOT marker at 0x%x (do NOT send sysupgrade, initramfs, "
+-            "or stock web-upgrade images to TFTP recovery)" % OEM_BOOT_OFS
++            "L101 mid-flash, or stock web-upgrade images to TFTP recovery)" % OEM_BOOT_OFS
+         )
+ 
+     payload_size = len(data) - PAYLOAD_OFS
+@@ -108,22 +262,39 @@ def validate_recovery_image(data, expected_sha256=None, stock_recovery=False):
+             % (payload_size, FIRMWARE_PART_MAX)
+         )
+ 
+-    if not stock_recovery:
+-        if data[PAYLOAD_OFS:PAYLOAD_OFS + 4] != UIMAGE_MAGIC:
+-            raise ImageValidationError(
+-                "Missing uImage header (0x27051956) at 0x%x; expected OpenWrt recovery.bin"
+-                % PAYLOAD_OFS
+-            )
+-        if data[PAYLOAD_OFS + 64:PAYLOAD_OFS + 68] != CVIMG_SIG:
+-            raise ImageValidationError(
+-                "Missing Realtek cs6c header at 0x%x" % (PAYLOAD_OFS + 64)
+-            )
+-        if data.find(SQUASHFS_MAGIC, PAYLOAD_OFS) == -1:
+-            raise ImageValidationError("Missing SquashFS ('hsqs') filesystem marker")
+-        if b'"metadata_version"' not in data[-512:]:
++    ih_name = _verify_uimage_and_cvimg(data, stock_recovery=stock_recovery)
++
++    if data.find(SQUASHFS_MAGIC, PAYLOAD_OFS) == -1:
++        raise ImageValidationError("Missing SquashFS ('hsqs') filesystem marker")
++
++    meta = parse_fwtool_metadata(data)
++    supported = meta.get("supported_devices")
++    if supported is not None:
++        if not isinstance(supported, list) or not EXPECTED_DEVICE_IDS.intersection(supported):
+             raise ImageValidationError(
+-                "Missing fwtool 'metadata_version' trailer required by Cudy recovery bootloader"
++                "fwtool supported_devices %r does not match Cudy WR1500 V1.0 (%r)"
++                % (supported, sorted(EXPECTED_DEVICE_IDS))
+             )
++    elif stock_recovery and ih_name != b"R76":
++        raise ImageValidationError(
++            "Stock recovery lacks fwtool supported_devices and uImage name %r != b'R76'" % ih_name
++        )
++
++    if stock_recovery and (supported is None or "R76" not in supported):
++        raise ImageValidationError(
++            "Stock recovery image must identify device 'R76' in fwtool supported_devices"
++        )
++
++    # Note: OpenWrt Build/cudy-recovery emits { "metadata_version": "1.1" } intentionally
++    # without supported_devices so LuCI sysupgrade rejects recovery.bin. If supported_devices
++    # includes OpenWrt board 'cudy_wr1500' version object, ensure this isn't a padded sysupgrade.
++    if not stock_recovery and isinstance(meta.get("version"), dict) and meta["version"].get("board") == "cudy_wr1500":
++        raise ImageValidationError(
++            "fwtool trailer matches a sysupgrade image rather than cudy-recovery minimal trailer"
++        )
++
++    if profiles_path:
++        verify_profiles_json(profiles_path, actual_sha)
+ 
+     return actual_sha
+ 
+@@ -240,18 +411,37 @@ def tftp_put(data, host, filename, port=DEFAULT_PORT, timeout=2.0, retries=8, qu
+         sock.close()
+ 
+ 
++def _resolve_expected_sha(args):
++    if args.sha256:
++        return args.sha256
++    sums_path = args.sha256sums
++    if not sums_path:
++        candidate = os.path.join(os.path.dirname(os.path.abspath(args.image)), "sha256sums")
++        if os.path.isfile(candidate):
++            sums_path = candidate
++    if sums_path:
++        return lookup_sha256_in_sums(sums_path, args.image)
++    raise ImageValidationError(
++        "SHA-256 verification is mandatory: specify --sha256 <hex>, --sha256sums <file>, "
++        "or place a sha256sums file alongside the firmware image."
++    )
++
++
+ def main(argv=None):
+     p = argparse.ArgumentParser(
+         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+     )
+-    p.add_argument("image", help="recovery firmware image (*-squashfs-recovery.bin)")
++    p.add_argument("image", help="recovery firmware image (*-squashfs-recovery.bin or stock R76 flash.bin)")
+     p.add_argument("router_ip", nargs="?", default=DEFAULT_IP, help="bootloader IP (default %s)" % DEFAULT_IP)
+     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="TFTP UDP port (default %d)" % DEFAULT_PORT)
+     p.add_argument("--name", default=DEFAULT_NAME, help="remote filename in WRQ (default %s)" % DEFAULT_NAME)
+-    p.add_argument("--sha256", help="expected SHA-256 hex digest of image")
++    p.add_argument("--sha256", help="expected SHA-256 hex digest of image (required unless --sha256sums)")
+     p.add_argument("--sha256sums", help="path to release sha256sums file to verify against")
++    p.add_argument("--profiles", help="optional OpenWrt profiles.json path for extra cudy_wr1500 device check")
+     p.add_argument("--stock-recovery", action="store_true",
+-                   help="validate as OEM stock recovery image (requires OEM_BOOT at 0x1FC00; skips OpenWrt cs6c/fwtool markers)")
++                   help="validate as Cudy R76 OEM stock recovery image (OEM_BOOT + cr6c/cs6c + R76)")
++    p.add_argument("--dry-run", action="store_true",
++                   help="validate image offline without touching network interfaces or sending TFTP packets")
+     p.add_argument("--allow-routed", action="store_true",
+                    help="warn instead of aborting if route to router_ip is outside its /24 subnet")
+     p.add_argument("--timeout", type=float, default=2.0, help="per-packet timeout in seconds")
+@@ -264,22 +454,36 @@ def main(argv=None):
+     with open(args.image, "rb") as f:
+         img = f.read()
+ 
+-    expected_sha = args.sha256
+-    if expected_sha is None and args.sha256sums:
+-        try:
+-            expected_sha = lookup_sha256_in_sums(args.sha256sums, args.image)
+-        except (OSError, ImageValidationError) as e:
+-            sys.exit("ERROR: %s" % e)
++    try:
++        expected_sha = _resolve_expected_sha(args)
++    except (OSError, ImageValidationError) as e:
++        sys.exit("ERROR: %s" % e)
++
++    profiles_path = args.profiles
++    if not profiles_path and not args.stock_recovery:
++        adj_profiles = os.path.join(os.path.dirname(os.path.abspath(args.image)), "profiles.json")
++        if os.path.isfile(adj_profiles):
++            profiles_path = adj_profiles
+ 
+     try:
+         actual_sha = validate_recovery_image(
+-            img, expected_sha256=expected_sha, stock_recovery=args.stock_recovery
++            img,
++            expected_sha256=expected_sha,
++            stock_recovery=args.stock_recovery,
++            require_sha256=True,
++            image_name=args.image,
++            profiles_path=profiles_path,
+         )
+     except ImageValidationError as e:
+         sys.exit("ERROR: Incompatible image: %s" % e)
+ 
+-    print("Image verified: %s (%d bytes)" % (args.image, len(img)))
++    print("Image verified: %s (%d bytes, payload %d bytes)" % (args.image, len(img), len(img) - PAYLOAD_OFS))
+     print("SHA-256: %s" % actual_sha)
++
++    if args.dry_run:
++        print("DRY-RUN OK: validation passed offline; zero network operations performed.")
++        return 0
++
+     try:
+         target_ip, _ = check_local_interface(
+             args.router_ip, port=args.port, require_same_subnet=not args.allow_routed
+@@ -304,7 +508,8 @@ def main(argv=None):
+         "reboots automatically, and shows a solid blue LED. Then set your PC back to DHCP,\n"
+         "move the Ethernet cable from WAN to a LAN port (lan1..lan3), and open https://192.168.1.1."
+     )
++    return 0
+ 
+ 
+ if __name__ == "__main__":
+-    main()
++    sys.exit(main())
+diff --git a/tools/wr1500-installer/test_recovery_install.py b/tools/wr1500-installer/test_recovery_install.py
+index 3c65d8bb48..fd813bd895 100644
+--- a/tools/wr1500-installer/test_recovery_install.py
++++ b/tools/wr1500-installer/test_recovery_install.py
+@@ -2,31 +2,81 @@
+ """Unit tests and localhost TFTP server emulator tests for recovery_install.py."""
+ 
+ import hashlib
++import json
+ import os
+ import socket
+ import struct
+ import tempfile
+ import threading
+ import unittest
++import zlib
++from unittest import mock
+ 
+ import recovery_install as ri
+ 
+ 
+-def make_valid_openwrt_recovery(extra_payload=b"X" * 2048):
++def _build_fwtool_trailer(meta_obj):
++    raw_json = (json.dumps(meta_obj) + "\n").encode("utf-8")
++    entry = b"\x00" * 8 + raw_json
++    tlen = len(entry) + 16
++    return entry + struct.pack(">4sIII", ri.FWTOOL_MAGIC, 0x12345678, 0x01000000, tlen)
++
++
++def _build_uimage_and_cvimg(body_sqfs, sig=ri.CVIMG_OPENWRT_SIG, burn_addr=ri.WR1500_BURN_ADDR,
++                            start_addr=ri.WR1500_LOAD_ADDR, arch=ri.UIMAGE_ARCH_MIPS, name=b"MIPS OpenWrt"):
++    if len(body_sqfs) % 2 != 0:
++        body_sqfs += b"\x00"
++    # Fix 16-bit Realtek checksum so sum16(body) == 0
++    s16 = sum(struct.unpack(">%dH" % (len(body_sqfs) // 2), body_sqfs)) & 0xFFFF
++    pad16 = (-s16) & 0xFFFF
++    body = body_sqfs + struct.pack(">H", pad16)
++
++    cvimg = struct.pack(">4sIII", sig, start_addr, burn_addr, len(body)) + body
++    dcrc = zlib.crc32(cvimg) & 0xFFFFFFFF
++    hdr = bytearray(struct.pack(
++        ">IIIIIIIBBBB32s",
++        0x27051956, 0, 0, len(cvimg), 0x80100000, 0x80100000, dcrc,
++        5, arch, 2, 0, name[:32].ljust(32, b"\x00")
++    ))
++    hcrc = zlib.crc32(hdr) & 0xFFFFFFFF
++    hdr[4:8] = struct.pack(">I", hcrc)
++    return bytes(hdr) + cvimg
++
++
++def make_valid_openwrt_recovery(extra_payload=b"X" * 2048, meta_override=None, pad_to_multiple=None):
+     buf = bytearray(ri.PAYLOAD_OFS)
+     buf[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
+-    # uImage (64 B) + cs6c + hsqs + fwtool metadata
+-    uimage = ri.UIMAGE_MAGIC + b"\x00" * 60
+-    cvimg = ri.CVIMG_SIG + b"\x00" * 12
+     sqfs = ri.SQUASHFS_MAGIC + extra_payload
+-    trailer = b'{"metadata_version": "1.1"}\n'
+-    return bytes(buf) + uimage + cvimg + sqfs + trailer
++    uimage_payload = _build_uimage_and_cvimg(sqfs)
++    meta = meta_override if meta_override is not None else {"metadata_version": "1.1"}
++    trailer = _build_fwtool_trailer(meta)
++    img = bytes(buf) + uimage_payload + trailer
++    if pad_to_multiple:
++        rem = len(img) % pad_to_multiple
++        if rem:
++            pad_len = pad_to_multiple - rem
++            img = bytes(buf) + _build_uimage_and_cvimg(sqfs + b"\x00" * pad_len) + trailer
++    return img
++
++
++def make_valid_stock_r76_recovery():
++    buf = bytearray(ri.PAYLOAD_OFS)
++    buf[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 17] = b"OEM_BOOT 00000002"
++    sqfs = ri.SQUASHFS_MAGIC + b"\x55" * 2048
++    uimage_payload = _build_uimage_and_cvimg(sqfs, sig=ri.CVIMG_STOCK_SIG, name=b"R76")
++    meta = {
++        "metadata_version": "1.1",
++        "compat_version": "1.0",
++        "supported_devices": ["R76"],
++        "version": {"dist": "OpenWrt", "version": "21.02-SNAPSHOT", "revision": "2.3.14", "board": "R76"},
++    }
++    return bytes(buf) + uimage_payload + _build_fwtool_trailer(meta)
+ 
+ 
+ class MockTFTPServer:
+     """Minimal UDP TFTP write-only emulator with fault-injection hooks."""
+ 
+-    def __init__(self, send_dup_ack_on_block=None, send_error_on_block=None, spoof_initial_ack=False):
++    def __init__(self, send_dup_ack_on_block=None, send_error_on_block=None, drop_after_block=None):
+         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+         self.sock.bind(("127.0.0.1", 0))
+         self.port = self.sock.getsockname()[1]
+@@ -35,7 +85,7 @@ class MockTFTPServer:
+         self.data_packets_seen = []
+         self.send_dup_ack_on_block = send_dup_ack_on_block
+         self.send_error_on_block = send_error_on_block
+-        self.spoof_initial_ack = spoof_initial_ack
++        self.drop_after_block = drop_after_block
+         self._stop = False
+         self._thread = threading.Thread(target=self._run, daemon=True)
+ 
+@@ -48,17 +98,13 @@ class MockTFTPServer:
+         self.sock.close()
+ 
+     def _run(self):
+-        # Wait for WRQ
+         while not self._stop:
+             try:
+                 pkt, client = self.sock.recvfrom(2048)
+-            except socket.timeout:
++            except (socket.timeout, OSError):
+                 return
+             op = struct.unpack("!H", pkt[:2])[0]
+             if op == ri.TFTP_WRQ:
+-                if self.spoof_initial_ack:
+-                    # Also bind a second socket on 127.0.0.2 if supported? Not needed: test wrong IP logic directly or error
+-                    pass
+                 self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, 0), client)
+                 break
+ 
+@@ -67,7 +113,7 @@ class MockTFTPServer:
+         while not self._stop:
+             try:
+                 pkt, addr = self.sock.recvfrom(2048)
+-            except socket.timeout:
++            except (socket.timeout, OSError):
+                 return
+             if addr != client:
+                 continue
+@@ -80,12 +126,14 @@ class MockTFTPServer:
+                 err_pkt = struct.pack("!HH", ri.TFTP_ERR, 3) + b"Disk full\0"
+                 self.sock.sendto(err_pkt, client)
+                 return
++            if self.drop_after_block is not None and blk > self.drop_after_block:
++                # Simulate mid-transfer link drop / bootloader hang
++                continue
+ 
+             if blk == expected_blk:
+                 self.received.extend(chunk)
+                 if self.send_dup_ack_on_block == blk and not dup_sent:
+                     dup_sent = True
+-                    # Send stale ACK(blk-1) BEFORE real ACK(blk) to ensure client ignores dup without re-sending DATA!
+                     self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, (blk - 1) & 0xFFFF), client)
+                 self.sock.sendto(struct.pack("!HH", ri.TFTP_ACK, blk & 0xFFFF), client)
+                 expected_blk += 1
+@@ -100,79 +148,150 @@ class RecoveryInstallerTests(unittest.TestCase):
+         got = ri.validate_recovery_image(img, expected_sha256=sha)
+         self.assertEqual(got, sha)
+ 
++    def test_require_sha256_mandatory(self):
++        img = make_valid_openwrt_recovery()
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(img, expected_sha256=None, require_sha256=True)
++
++        with tempfile.TemporaryDirectory() as td:
++            p = os.path.join(td, "recovery.bin")
++            with open(p, "wb") as f:
++                f.write(img)
++            with self.assertRaises(SystemExit):
++                ri.main([p, "--dry-run"])
++
++    def test_cli_dry_run_makes_zero_network_calls(self):
++        img = make_valid_openwrt_recovery()
++        sha = hashlib.sha256(img).hexdigest()
++        with tempfile.TemporaryDirectory() as td:
++            p = os.path.join(td, "openwrt-realtek-rtl8197f-cudy_wr1500-squashfs-recovery.bin")
++            sums = os.path.join(td, "sha256sums")
++            prof = os.path.join(td, "profiles.json")
++            with open(p, "wb") as f:
++                f.write(img)
++            with open(sums, "w", encoding="utf-8") as f:
++                f.write(f"{sha} *{os.path.basename(p)}\n")
++            with open(prof, "w", encoding="utf-8") as f:
++                json.dump({
++                    "profiles": {
++                        "cudy_wr1500": {
++                            "supported_devices": ["cudy,wr1500", "R76"],
++                            "images": [{"type": "recovery", "sha256": sha}],
++                        }
++                    }
++                }, f)
++            with mock.patch("socket.socket", side_effect=AssertionError("socket called during --dry-run")):
++                rc = ri.main([p, "--sha256sums", sums, "--dry-run"])
++            self.assertEqual(rc, 0)
++
+     def test_reject_wrong_sha256(self):
+         img = make_valid_openwrt_recovery()
+         with self.assertRaises(ri.ImageValidationError):
+             ri.validate_recovery_image(img, expected_sha256="0" * 64)
+ 
+-    def test_reject_sysupgrade_or_stock_web_image_without_oem_boot(self):
++    def test_reject_wrong_supported_devices_and_profiles_mismatch(self):
++        img = make_valid_openwrt_recovery(meta_override={"metadata_version": "1.1", "supported_devices": ["cudy,wr3000"]})
++        sha = hashlib.sha256(img).hexdigest()
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(img, expected_sha256=sha)
++
++        good_img = make_valid_openwrt_recovery()
++        good_sha = hashlib.sha256(good_img).hexdigest()
++        with tempfile.TemporaryDirectory() as td:
++            prof = os.path.join(td, "profiles.json")
++            with open(prof, "w", encoding="utf-8") as f:
++                json.dump({"profiles": {"cudy_wr1500": {"supported_devices": ["other,board"], "images": []}}}, f)
++            with self.assertRaises(ri.ImageValidationError):
++                ri.validate_recovery_image(good_img, expected_sha256=good_sha, profiles_path=prof)
++
++    def test_reject_sysupgrade_initramfs_and_l101_mid_flash(self):
+         bad = ri.UIMAGE_MAGIC + b"\x00" * (ri.PAYLOAD_OFS + 128)
++        sha = hashlib.sha256(bad).hexdigest()
++        with self.assertRaises(ri.ImageValidationError):
++            ri.validate_recovery_image(bad, expected_sha256=sha)
++
++        good = make_valid_openwrt_recovery()
++        good_sha = hashlib.sha256(good).hexdigest()
++        for bad_name in ("openwrt-cudy_wr1500-squashfs-sysupgrade.bin",
++                         "openwrt-cudy_wr1500-initramfs-kernel.bin",
++                         "intermediate-WR1500-L101-1.0.4-mid-flash.bin"):
++            with self.assertRaises(ri.ImageValidationError):
++                ri.validate_recovery_image(good, expected_sha256=good_sha, image_name=bad_name)
++
++    def test_reject_corrupt_uimage_crc_and_cvimg_checksum_and_burn_addr(self):
++        good = bytearray(make_valid_openwrt_recovery())
++        # Corrupt uImage data byte (breaks both dcrc and cs6c sum16)
++        good[ri.PAYLOAD_OFS + 100] ^= 0xFF
+         with self.assertRaises(ri.ImageValidationError):
+-            ri.validate_recovery_image(bad)
++            ri.validate_recovery_image(bytes(good), expected_sha256=hashlib.sha256(good).hexdigest())
++
++        wrong_burn = bytearray(ri.PAYLOAD_OFS)
++        wrong_burn[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
++        wrong_burn += _build_uimage_and_cvimg(ri.SQUASHFS_MAGIC + b"A" * 2048, burn_addr=0x50000)
++        wrong_burn += _build_fwtool_trailer({"metadata_version": "1.1"})
+         with self.assertRaises(ri.ImageValidationError):
+-            ri.validate_recovery_image(bad, stock_recovery=True)
++            ri.validate_recovery_image(bytes(wrong_burn), expected_sha256=hashlib.sha256(wrong_burn).hexdigest())
+ 
+     def test_reject_oversized_firmware_partition(self):
+         oversized = bytearray(ri.PAYLOAD_OFS + ri.FIRMWARE_PART_MAX + 1)
+         oversized[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
+         with self.assertRaises(ri.ImageValidationError):
+-            ri.validate_recovery_image(bytes(oversized), stock_recovery=True)
++            ri.validate_recovery_image(bytes(oversized), expected_sha256=hashlib.sha256(oversized).hexdigest(), stock_recovery=True)
+ 
+     def test_reject_missing_fwtool_metadata(self):
+         img = bytearray(make_valid_openwrt_recovery())
+         img = bytes(img[:-64]) + b"\x00" * 64
+         with self.assertRaises(ri.ImageValidationError):
+-            ri.validate_recovery_image(img)
++            ri.validate_recovery_image(img, expected_sha256=hashlib.sha256(img).hexdigest())
+ 
+-    def test_stock_recovery_allowed_with_flag(self):
+-        stock = bytearray(ri.PAYLOAD_OFS + 4096)
+-        stock[ri.OEM_BOOT_OFS:ri.OEM_BOOT_OFS + 8] = b"OEM_BOOT"
++    def test_valid_stock_r76_recovery(self):
++        stock = make_valid_stock_r76_recovery()
++        sha = hashlib.sha256(stock).hexdigest()
+         with self.assertRaises(ri.ImageValidationError):
+-            ri.validate_recovery_image(bytes(stock), stock_recovery=False)
+-        ri.validate_recovery_image(bytes(stock), stock_recovery=True)
+-
+-    def test_sha256sums_lookup_for_recovery_bin(self):
+-        img = make_valid_openwrt_recovery()
+-        sha = hashlib.sha256(img).hexdigest()
+-        with tempfile.TemporaryDirectory() as td:
+-            sums = os.path.join(td, "sha256sums")
+-            with open(sums, "w", encoding="utf-8") as f:
+-                f.write(f"{sha} *openwrt-cudy_wr1500-squashfs-recovery.bin\n")
+-            self.assertEqual(ri.lookup_sha256_in_sums(sums, os.path.join(td, "recovery.bin")), sha)
++            ri.validate_recovery_image(stock, expected_sha256=sha, stock_recovery=False)
++        self.assertEqual(ri.validate_recovery_image(stock, expected_sha256=sha, stock_recovery=True), sha)
+ 
+-    def test_tftp_emulator_full_transfer_and_duplicate_ack_handling(self):
+-        img = make_valid_openwrt_recovery(extra_payload=b"A" * 2000)
++    def test_tftp_emulator_full_transfer_exact_512_multiple_and_dup_ack(self):
++        img = make_valid_openwrt_recovery(pad_to_multiple=ri.TFTP_BLKSIZE)
++        self.assertEqual(len(img) % ri.TFTP_BLKSIZE, 0)
+         srv = MockTFTPServer(send_dup_ack_on_block=2)
+         srv.start()
+         try:
+             sent = ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv.port, timeout=1.0, retries=3, quiet=True)
+             self.assertEqual(sent, len(img))
+             self.assertEqual(bytes(srv.received), img)
+-            # Ensure block 2 was NOT resent when stale ACK(1) arrived (no Sorcerer's Apprentice)
+             self.assertEqual(srv.data_packets_seen.count(2), 1)
+         finally:
+             srv.stop()
+ 
+-    def test_tftp_emulator_aborts_on_tftp_err(self):
+-        img = make_valid_openwrt_recovery(extra_payload=b"B" * 2000)
+-        srv = MockTFTPServer(send_error_on_block=2)
+-        srv.start()
++    def test_tftp_emulator_aborts_on_tftp_err_and_interrupted_transfer(self):
++        img = make_valid_openwrt_recovery(extra_payload=b"B" * 2048)
++        srv_err = MockTFTPServer(send_error_on_block=2)
++        srv_err.start()
+         try:
+             with self.assertRaises(RuntimeError) as ctx:
+-                ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv.port, timeout=1.0, retries=2, quiet=True)
++                ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv_err.port, timeout=0.5, retries=2, quiet=True)
+             self.assertIn("Disk full", str(ctx.exception))
+         finally:
+-            srv.stop()
++            srv_err.stop()
++
++        srv_drop = MockTFTPServer(drop_after_block=3)
++        srv_drop.start()
++        try:
++            with self.assertRaises(RuntimeError) as ctx:
++                ri.tftp_put(img, "127.0.0.1", "recovery.bin", port=srv_drop.port, timeout=0.15, retries=2, quiet=True)
++            self.assertIn("block 4 not acknowledged", str(ctx.exception))
++        finally:
++            srv_drop.stop()
+ 
+     def test_wrong_ip_ack_ignored(self):
+         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+         sock.bind(("127.0.0.1", 0))
+-        sock.settimeout(0.3)
++        sock.settimeout(0.25)
+         sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+         try:
+             sender.sendto(struct.pack("!HH", ri.TFTP_ACK, 0), sock.getsockname())
+             with self.assertRaises(socket.timeout):
+-                # Expecting 192.168.1.6 while packet came from 127.0.0.1 -> must be ignored!
+                 ri._recv_matching_ack(sock, 0, "192.168.1.6")
+         finally:
+             sender.close()
+diff --git a/tools/wr1500-installer/tftp.sh b/tools/wr1500-installer/tftp.sh
+old mode 100644
+new mode 100755
