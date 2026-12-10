@@ -319,18 +319,24 @@ jobs:
         id: stamp_sync
         run: |
           set -euo pipefail
+          echo "CACHE_HIT=${{ steps.openwrt_cache.outputs.cache-hit }}"
+          ls -la staging_dir/ 2>/dev/null || true
+          ls -la staging_dir/host/stamp/ 2>/dev/null || true
+          ls -la staging_dir/toolchain-*/stamp/ 2>/dev/null || true
           if [ "${{ steps.openwrt_cache.outputs.cache-hit }}" = "true" ] && \
              [ "${{ inputs.clean_cache }}" != "true" ] && \
-             ls staging_dir/host/stamp/.tools_compile_* >/dev/null 2>&1 && \
-             [ -f staging_dir/toolchain-mipsel_24kc_musl_gcc-14.4.0_musl/stamp/.toolchain_compile ] && \
-             [ -x staging_dir/toolchain-mipsel_24kc_musl_gcc-14.4.0_musl/bin/mipsel-openwrt-linux-musl-gcc ]; then
+             compgen -G 'staging_dir/host/stamp/.tools_compile_*' >/dev/null && \
+             compgen -G 'staging_dir/toolchain-*/stamp/.toolchain_compile' >/dev/null && \
+             compgen -G 'staging_dir/toolchain-*/bin/mipsel-openwrt-linux*-gcc' >/dev/null; then
             echo "VALID_STAMP_CACHE=1"
             mkdir -p tmp
             touch tmp/.build
+            sleep 1
             for d in staging_dir/host/stamp staging_dir/hostpkg/stamp staging_dir/toolchain-*/stamp staging_dir/stamp; do
               [ -d "$d" ] && find "$d" -maxdepth 1 -type f ! -name '.toolchain_compile' -exec touch {} +
             done
             touch staging_dir/host/.prepared staging_dir/toolchain-*/info.mk 2>/dev/null || true
+            sleep 1
             touch staging_dir/toolchain-*/stamp/.toolchain_compile 2>/dev/null || true
             echo "use_cached=true" >> "$GITHUB_OUTPUT"
           else
