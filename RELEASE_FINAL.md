@@ -3,8 +3,9 @@
 - **Target Device:** Cudy WR1500 V1.0 EU (`cudy,wr1500` / `R76`, Realtek RTL8197FH MIPS 24Kc 1000 MHz, 128 MiB RAM, 16 MiB SPI-NOR Flash)
 - **Repository:** `https://github.com/kevji1337/OpenWRT-WR1500` (branch `audit/firmware-hardening`)
 - **Evaluated Firmware Build Commit:** `7420e785b8290438196fe30bc8172f0c87be8790` (`r36722-7420e785b8`)
-- **Verified CI Run:** [`48572943216`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48572943216) (all 4 jobs GREEN)
-- **Pre-Release Downloadable Binaries:** Published under GitHub Pre-Release `wr1500-p3-bench-7420e785b8` (and attached for 14 days to CI run `48572943216`)
+- **Verified CI Run (2-Pass Reproducibility + Netns + Static):** [`48572943216`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48572943216) (all 4 jobs GREEN)
+- **Verified Fast CI Run (Single-Pass + Stamp Cache + ImageBuilder + Local Build Script):** [`48591428913`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48591428913) (commit `793f75bbe9`, all 3 jobs GREEN, build job `29m 08s`, firmware+ImageBuilder compile `12m 56s`)
+- **Pre-Release Downloadable Binaries:** [`wr1500-p3-bench-7420e785b8`](https://github.com/kevji1337/OpenWRT-WR1500/releases/tag/wr1500-p3-bench-7420e785b8) (permanent assets matching `7420e785b8` / CI `48572943216`)
 
 ---
 

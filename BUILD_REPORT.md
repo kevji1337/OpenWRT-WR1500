@@ -10,6 +10,7 @@
   - `Build Firmware (repro-pass-1)` (`ID 149247352334`): **55m 37s** (AWS host `ip-10-0-133-181`, `7.0.0-1018-aws`)
   - `Build Firmware (repro-pass-2)` (`ID 149247352376`): **1h 1m 52s** (Azure host `runnervmdxvd2`, `7.0.0-1020-azure`)
 - **Upstream Baseline Reference:** [`48170062406`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48170062406) (`72e80657cd92c0a98a6c2664ac4745ff433b054f` — **SUCCESS**, `1h 19m 35s`)
+- **Optimized Single-Pass + ImageBuilder CI Verification:** [`48591428913`](https://github.com/kevji1337/OpenWRT-WR1500/actions/runs/48591428913) (`793f75bbe9` — **SUCCESS**: Static `55s`, Netns `1m 52s`, `Build Firmware (repro-pass-1)` **`29m 08s`** total with `tools/install` & `toolchain/install` skipped via warm stamp cache and `12m 56s` firmware + standalone ImageBuilder build; local build script added at [`scripts/build-local.sh`](scripts/build-local.sh))
 
 ---
 
